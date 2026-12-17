@@ -6,7 +6,10 @@ export const CONFIG = Object.freeze({
     "https://polygon-amoy.drpc.org",
     "https://polygon-amoy-bor-rpc.publicnode.com",
     "https://polygon-amoy.gateway.tenderly.co",
-    "https://polygon-amoy-public.nodies.app"
+    "https://polygon-amoy-public.nodies.app",
+    "https://polygon-amoy.api.onfinality.io/public",
+    "https://poly-amoy.api.pocket.network",
+    "https://80002.rpc.thirdweb.com"
   ],
   explorer: "https://amoy.polygonscan.com",
   contract: "0x87e8401519cba4a5324c5d580a4d084aa379cd91",
