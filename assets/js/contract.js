@@ -2,9 +2,7 @@ import {CONFIG,ABI,ERC20_ABI} from "./config.js";
 export let readWeb3, contract, saleToken, saleTokenAddress, saleDecimals=18, saleSymbol="TEST";
 let discoveredTokenAddresses=null,discoveredTokenAt=0,tokenRowsCache=null,tokenRowsAt=0,discoveryPromise=null;
 
-// Web3.js 1.x callback provider. Prefer the connected wallet's own RPC for
-// reads when it is already on Amoy; otherwise use public endpoints with
-// parallel failover after the active endpoint times out.
+// Web3.js 1.x callback provider with bounded RPC failover.
 class FailoverRpcProvider {
   constructor(urls){
     this.urls=[...new Set((urls||[]).filter(Boolean))];
@@ -12,33 +10,25 @@ class FailoverRpcProvider {
     this.activeIndex=0;
     this.timeoutMs=5000;
   }
-  async fetchFrom(url,payload){
-    const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),this.timeoutMs);
-    try{
-      const response=await fetch(url,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(payload),cache:"no-store",signal:controller.signal});
-      if(!response.ok)throw new Error(`HTTP ${response.status}`);
-      const body=await response.json();
-      const valid=Array.isArray(payload)?Array.isArray(body):!!body&&typeof body==="object"&&("result" in body||"error" in body);
-      if(!valid)throw new Error("Invalid JSON-RPC response");
-      const errors=Array.isArray(body)?body.filter(x=>x?.error):body?.error?[body]:[];
-      const retryable=errors.some(x=>x.error.code===-32005||x.error.code===-32603||/rate.?limit|temporar|unavailable|timeout|internal error|busy/i.test(x.error.message||""));
-      if(retryable)throw new Error(errors.map(x=>x.error.message).join("; "));
-      return body;
-    }finally{clearTimeout(timer)}
-  }
   async requestRpc(payload){
-    const primary=this.urls[this.activeIndex];
-    try{return await this.fetchFrom(primary,payload)}catch(primaryError){
-      const alternatives=this.urls.map((url,index)=>({url,index})).filter(x=>x.index!==this.activeIndex);
-      const errors=[`${primary}: ${primaryError.name==="AbortError"?"request timed out":primaryError.message||primaryError}`];
-      if(!alternatives.length)throw new Error(errors.join(" | "));
-      const attempts=alternatives.map(async({url,index})=>{
-        try{const result=await this.fetchFrom(url,payload);return {result,index}}
-        catch(error){errors.push(`${url}: ${error.name==="AbortError"?"request timed out":error.message||error}`);throw error}
-      });
-      try{const winner=await Promise.any(attempts);this.activeIndex=winner.index;return winner.result}
-      catch{throw new Error("Polygon Amoy RPC endpoints are temporarily unavailable. The app will retry automatically. "+errors.join(" | "))}
+    const errors=[];
+    for(let offset=0;offset<this.urls.length;offset++){
+      const index=(this.activeIndex+offset)%this.urls.length,url=this.urls[index];
+      const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),this.timeoutMs);
+      try{
+        const response=await fetch(url,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(payload),cache:"no-store",signal:controller.signal});
+        if(!response.ok) throw new Error(`HTTP ${response.status}`);
+        const body=await response.json();
+        if(!body||typeof body!=="object"||(!("result" in body)&&!("error" in body)))throw new Error("Invalid JSON-RPC response");
+        const rpcError=body.error;
+        const retryable=rpcError&&(rpcError.code===-32005||rpcError.code===-32603||/rate.?limit|temporar|unavailable|timeout|internal error|busy/i.test(rpcError.message||""));
+        if(retryable)throw new Error(rpcError.message||"RPC provider temporarily unavailable");
+        this.activeIndex=index;
+        return body;
+      }catch(error){errors.push(`${url}: ${error.name==="AbortError"?"request timed out":error.message||error}`)}
+      finally{clearTimeout(timer)}
     }
+    throw new Error("Polygon Amoy is taking too long to respond. Please retry in a moment. "+errors.join(" | "));
   }
   send(payload,callback){this.requestRpc(payload).then(result=>callback(null,result),error=>callback(error))}
   sendAsync(payload,callback){this.send(payload,callback)}
@@ -46,18 +36,12 @@ class FailoverRpcProvider {
 }
 
 export async function initRead(){
-  // When the user already has MetaMask/another injected wallet on Amoy, use
-  // that provider for reads. This avoids making app initialization depend on
-  // unrelated public RPC gateways that may be timing out in the user's region.
-  let injectedOnSaleNetwork=false;
-  if(window.ethereum){
-    try{injectedOnSaleNetwork=Number(await window.ethereum.request({method:"eth_chainId"}))===CONFIG.chainId}catch{}
-  }
-  readWeb3=injectedOnSaleNetwork?new Web3(window.ethereum):new Web3(new FailoverRpcProvider(CONFIG.rpcs||[CONFIG.rpc]));
+  readWeb3=new Web3(new FailoverRpcProvider(CONFIG.rpcs||[CONFIG.rpc]));
   const chain=Number(await readWeb3.eth.getChainId());
   if(chain!==CONFIG.chainId)throw new Error(`The configured read service is on chain ${chain}, not ${CONFIG.chainName} (${CONFIG.chainId}).`);
-  const saleCode=await readWeb3.eth.getCode(CONFIG.contract);
+  const [saleCode,deploymentReceipt]=await Promise.all([readWeb3.eth.getCode(CONFIG.contract),readWeb3.eth.getTransactionReceipt(CONFIG.deploymentTx)]);
   if(!saleCode||saleCode==="0x"||saleCode==="0x0")throw new Error("The configured GrandSale address has no deployed contract on Polygon Amoy. Check the deployment configuration.");
+  if(!deploymentReceipt||!deploymentReceipt.contractAddress||deploymentReceipt.contractAddress.toLowerCase()!==CONFIG.contract.toLowerCase())throw new Error("The configured deployment transaction does not verify the configured GrandSale contract address.");
   contract=new readWeb3.eth.Contract(ABI,CONFIG.contract);
   const required=["owner","token","paused","minBuyToReward","rates","rewards","buyWithToken","buyWithNative"];
   for(const name of required)if(!contract.methods[name])throw new Error(`The configured ABI is missing the required ${name} method.`);
@@ -159,12 +143,4 @@ export function fromUnits(value,decimals){const input=String(value).trim();if(!/
 export function toUnits(raw,decimals){const n=BigInt(String(raw)),base=10n**BigInt(decimals),whole=n/base,fraction=(n%base).toString().padStart(decimals,"0").replace(/0+$/ ,"");return fraction?`${whole}.${fraction}`:String(whole)}
 export async function inventory(){return saleToken.methods.balanceOf(CONFIG.contract).call()}
 export async function saleState(){const [paused,owner,min]=await Promise.all([contract.methods.paused().call(),contract.methods.owner().call(),contract.methods.minBuyToReward().call()]);return {paused,owner,min}}
-export async function deploymentBlock(){
-  // Historical analytics may use the deployment receipt as an optional index
-  // boundary. This is deliberately not part of app initialization or contract
-  // authenticity checks. If the receipt endpoint is unavailable, use a cached
-  // analytics checkpoint when present; otherwise report analytics unavailable.
-  const receipt=await readWeb3.eth.getTransactionReceipt(CONFIG.deploymentTx);
-  if(!receipt||!receipt.blockNumber)throw new Error("Historical analytics are temporarily unavailable because the deployment block could not be retrieved. Buying and wallet functions remain available.");
-  return Number(receipt.blockNumber);
-}
+export async function deploymentBlock(){const receipt=await readWeb3.eth.getTransactionReceipt(CONFIG.deploymentTx);if(!receipt)throw new Error("Deployment transaction receipt unavailable; analytics cannot safely determine the deployment block.");return Number(receipt.blockNumber)}
