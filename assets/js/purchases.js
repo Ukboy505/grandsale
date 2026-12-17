@@ -1,21 +1,48 @@
 import {CONFIG} from "./config.js";
-import {contract,fromUnits,toUnits,saleDecimals,saleSymbol,tokenContract} from "./contract.js";
-import {wallet,paymentBalance,allowance,approve} from "./wallet.js";
+import {fromUnits,toUnits,saleDecimals,saleSymbol,tokenContract,writeContract} from "./contract.js";
+import {wallet,allowance,approve} from "./wallet.js";
+
+// Contract quote: raw sale output = raw payment amount * raw rate.
 export async function quote(amount,token){
  const raw=fromUnits(amount,token.decimals);
- const rate=BigInt(token.rate);
+ const rate=BigInt(token.rate||0);
+ if(rate<=0n)throw new Error("This payment token does not currently have a sale rate.");
  const output=raw*rate;
  return {paymentRaw:raw.toString(),outputRaw:output.toString(),output:toUnits(output,saleDecimals)};
 }
-export async function approvePayment(token,amount){const raw=fromUnits(amount,token.decimals);return approve(token,raw);}
+export function paymentForSaleAmount(amount,token){
+ const desired=fromUnits(amount,saleDecimals);
+ const rate=BigInt(token.rate||0);
+ if(rate<=0n)throw new Error("This payment token does not currently have a sale rate.");
+ // Round up so the requested sale-token amount is not underfunded.
+ const raw=(desired+rate-1n)/rate;
+ return toUnits(raw,token.decimals);
+}
+export function friendlyRateToRaw(value,paymentDecimals,saleTokenDecimals){
+ const human=String(value).trim();
+ if(!/^\d+(\.\d*)?$/.test(human)||Number(human)<=0)throw new Error("Enter a valid rate greater than zero.");
+ const [whole,frac=""]=human.split(".");
+ if(frac.length>saleTokenDecimals)throw new Error(`Rate supports up to ${saleTokenDecimals} decimal places.`);
+ const saleRaw=BigInt(whole+frac.padEnd(saleTokenDecimals,"0"));
+ const paymentScale=10n**BigInt(paymentDecimals);
+ const denominator=paymentScale;
+ if(saleRaw%denominator!==0n)throw new Error("This rate cannot be represented exactly with the selected token decimals.");
+ return (saleRaw/denominator).toString();
+}
+export function rawRateToFriendly(raw,paymentDecimals,saleTokenDecimals){
+ const n=BigInt(raw||0)*10n**BigInt(paymentDecimals);
+ const d=10n**BigInt(saleTokenDecimals);
+ const whole=n/d,rem=n%d;
+ if(!rem)return whole.toString();
+ return `${whole}.${rem.toString().padStart(saleTokenDecimals,"0").replace(/0+$/ ,"")}`;
+}
+export async function approvePayment(token,amount){const raw=(await quote(amount,token)).paymentRaw;return approve(token,raw);}
 export async function purchase(amount,token){
  const q=await quote(amount,token);
- if(token.address===CONFIG.native){
-   const tx=contract.methods.buyWithNative();
-   return tx.send({from:wallet.account,value:q.paymentRaw});
- }
+ const write=writeContract(wallet.web3);
+ if(token.address.toLowerCase()===CONFIG.native.toLowerCase())return write.methods.buyWithNative().send({from:wallet.account,value:q.paymentRaw});
  const t=tokenContract(token.address,wallet.web3);
  const allow=BigInt(await t.methods.allowance(wallet.account,CONFIG.contract).call());
  if(allow<BigInt(q.paymentRaw))throw new Error("Insufficient allowance. Approve this payment token first.");
- return contract.methods.buyWithToken(token.address,q.paymentRaw).send({from:wallet.account});
+ return write.methods.buyWithToken(token.address,q.paymentRaw).send({from:wallet.account});
 }

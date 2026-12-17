@@ -1,5 +1,6 @@
 import {CONFIG,ABI,ERC20_ABI} from "./config.js";
 export let readWeb3, contract, saleToken, saleTokenAddress, saleDecimals=18, saleSymbol="TEST";
+let discoveredTokenAddresses=null,discoveredTokenAt=0;
 
 // Callback-compatible Web3.js 1.10.4 JSON-RPC provider with endpoint failover.
 class FailoverRpcProvider {
@@ -42,17 +43,43 @@ export async function initRead(){
   return {contract,saleToken};
 }
 export function tokenContract(address,web3=readWeb3){return new web3.eth.Contract(ERC20_ABI,address);}
+// All state-changing calls must be sent through the injected wallet provider.
+export function writeContract(web3){if(!web3)throw new Error("Connect a wallet before submitting a transaction.");return new web3.eth.Contract(ABI,CONFIG.contract);}
 export async function getPaymentTokens(){
   const rows=[];
-  for(const c of CONFIG.candidates){
+  let remembered=[];
+  try{remembered=JSON.parse(localStorage.getItem("grandsale.paymentTokens")||"[]")}catch{}
+  if(discoveredTokenAddresses===null||Date.now()-discoveredTokenAt>300000){
+    discoveredTokenAddresses=[];discoveredTokenAt=Date.now();
     try{
-      if(await contract.methods.isPaymentToken(c.address).call()){
-        let decimals=c.address.toLowerCase()===CONFIG.native.toLowerCase()?18:c.decimals??18;
-        let symbol=c.symbol,name=c.name;
-        if(c.address!==CONFIG.native){const t=tokenContract(c.address);try{decimals=Number(await t.methods.decimals().call())}catch{}try{symbol=await t.methods.symbol().call()}catch{}}
-        const rate=await contract.methods.rates(c.address).call();
-        rows.push({...c,decimals,symbol,name,rate});
+      const events=await contract.getPastEvents("PaymentTokenAdded",{fromBlock:"earliest",toBlock:"latest"});
+      discoveredTokenAddresses=events.map(e=>e.returnValues.paymentToken).filter(Boolean);
+      const all=[...new Set([...remembered,...discoveredTokenAddresses])];
+      try{localStorage.setItem("grandsale.paymentTokens",JSON.stringify(all))}catch{}
+    }catch(e){console.warn("Could not enumerate PaymentTokenAdded events; using configured and locally remembered token addresses.",e.message)}
+  }
+  const registry=[...CONFIG.candidates,...remembered.map(address=>({address,symbol:"TOKEN",name:"Payment token",decimals:null})),...discoveredTokenAddresses.map(address=>({address,symbol:"TOKEN",name:"Payment token",decimals:null}))];
+  const seen=new Set();
+  for(const c of registry){
+    const key=c.address.toLowerCase();if(seen.has(key))continue;seen.add(key);
+    try{
+      let accepted=false,rate="0",reward="0",totalRaised="0";
+      try{accepted=!!(await contract.methods.isPaymentToken(c.address).call());if(accepted){[rate,reward]=await Promise.all([contract.methods.rates(c.address).call(),contract.methods.rewards(c.address).call()])}}catch{
+        // Compatibility with the original GrandSale ABI, where paymentTokens(address)
+        // returns { isAccepted, rate, reward, totalRaised } as a struct.
+        const legacy=await contract.methods.paymentTokens(c.address).call();
+        accepted=!!(legacy.isAccepted??legacy[0]);rate=legacy.rate??legacy[1]??"0";reward=legacy.reward??legacy[2]??"0";totalRaised=legacy.totalRaised??legacy[3]??"0";
       }
+      if(!accepted)continue;
+      let decimals=c.address.toLowerCase()===CONFIG.native.toLowerCase()?18:c.decimals??18;
+      let symbol=c.symbol||"TOKEN",name=c.name||"Payment token";
+      if(c.address.toLowerCase()!==CONFIG.native.toLowerCase()){
+        const t=tokenContract(c.address);
+        try{decimals=Number(await t.methods.decimals().call())}catch{}
+        try{symbol=await t.methods.symbol().call()}catch{}
+        try{name=await t.methods.name().call()}catch{}
+      }
+      rows.push({...c,decimals,symbol,name,rate,reward,totalRaised});
     }catch(e){console.warn("Payment token check failed",c.address,e.message)}
   }
   return rows;

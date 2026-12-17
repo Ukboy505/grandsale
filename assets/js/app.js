@@ -1,125 +1,45 @@
 import {CONFIG} from "./config.js";
-import {initRead,contract,saleToken,saleDecimals,saleSymbol,getPaymentTokens,inventory,saleState,toUnits,readWeb3} from "./contract.js";
-import {wallet,connectWallet,verifyOwner,bindWalletEvents,resetWallet,paymentBalance,allowance} from "./wallet.js";
-import {quote,purchase,approvePayment} from "./purchases.js";
+import {initRead,contract,saleToken,saleTokenAddress,saleDecimals,saleSymbol,getPaymentTokens,inventory,saleState,toUnits,fromUnits,readWeb3,tokenContract} from "./contract.js";
+import {wallet,connectWallet,changeWallet,switchToSaleNetwork,verifyOwner,bindWalletEvents,resetWallet,paymentBalance,allowance,chainLabel} from "./wallet.js";
+import {quote,paymentForSaleAmount,purchase,approvePayment} from "./purchases.js";
 import {loadAnalytics} from "./analytics.js";
 import {renderSalesChart} from "./charts.js";
-import {renderActivity,short,txLink} from "./activity.js";
+import {renderActivity,short} from "./activity.js";
 import {populateAdmin,bindAdmin} from "./admin.js";
-
 let tokens=[],selected=null,analytics=null,refreshTimer=null,ownerCheckSeq=0;
+const balances=new Map();
 const $=id=>document.getElementById(id);
+const fmt=(n,max=6)=>Number(n).toLocaleString(undefined,{maximumFractionDigits:max});
 function toast(msg,error=false){const n=document.createElement("div");n.className="toast"+(error?" error":"");n.textContent=msg;$("toast-region").append(n);setTimeout(()=>n.remove(),5000)}
 function showNotice(msg){$("notice").textContent=msg;$("notice").classList.remove("hidden")}
 function clearNotice(){$("notice").classList.add("hidden")}
+function networkUI(){const label=chainLabel(wallet.chainId);$("connected-chain").textContent=wallet.account?`${label} · Chain ${wallet.chainId}`:"Read-only · Polygon Amoy · Chain 80002";$("sidebar-network").textContent=wallet.account?`${label} · ${wallet.chainId}`:"Polygon Amoy · Read-only";$("chain-chip").classList.toggle("unsupported",!!wallet.account&&wallet.chainId!==CONFIG.chainId);$("switch-chain").classList.toggle("hidden",!wallet.account||wallet.chainId===CONFIG.chainId);$("change-wallet").classList.toggle("hidden",!wallet.account);$("wallet-button").textContent=wallet.account?short(wallet.account):"Connect wallet"}
 function showView(name){if(name==="admin"&&!wallet.isOwner)name="user";document.querySelectorAll(".view").forEach(v=>v.classList.add("hidden"));$("view-"+name).classList.remove("hidden");document.querySelectorAll(".nav-link").forEach(b=>b.classList.toggle("active",b.dataset.view===name));$("page-title").textContent=({user:"Buy tokens",overview:"Sale overview",admin:"Admin workspace"})[name]}
-function setOwnerNav(){const visible=wallet.isOwner;$("wallet-button").textContent=wallet.account?short(wallet.account):"Connect wallet";document.querySelector(".admin-nav").classList.toggle("hidden",!visible);if(!visible&&document.querySelector(".nav-link.active")?.dataset.view==="admin")showView("user")}
-async function checkOwnerRace(){
- const seq=++ownerCheckSeq;const account=wallet.account,chain=wallet.chainId;
- const result=await verifyOwner();
- if(seq!==ownerCheckSeq||account!==wallet.account||chain!==wallet.chainId)return false;
- setOwnerNav();return result;
-}
-async function refreshSale(){
- const [state,bal]=await Promise.all([saleState(),inventory()]);
- $("sale-status").textContent=state.paused?"Sale paused":"Sale active";$("sale-status").classList.toggle("paused",state.paused);
- $("sale-state").textContent=state.paused?"Paused":"Active";
- $("inventory").textContent=`${toUnits(bal,saleDecimals)} ${saleSymbol}`;$("overview-inventory").textContent=`${toUnits(bal,saleDecimals)} ${saleSymbol}`;
- $("contract-short").textContent=short(CONFIG.contract);$("token-short").textContent=short(await contract.methods.token().call());
-}
-async function refreshPaymentTokens(){
- tokens=await getPaymentTokens();const sel=$("payment-token");
- sel.innerHTML=tokens.map((t,i)=>`<option value="${t.address}">${t.symbol} · ${t.name}</option>`).join("");
- selected=tokens[0]||null;
- if(!selected){sel.innerHTML='<option>No accepted payment token found</option>';return}
- await updatePaymentState();
-}
-async function updatePaymentState(){
- if(!selected)return;
- const address=$("payment-token").value||selected.address;selected=tokens.find(t=>t.address.toLowerCase()===address.toLowerCase())||selected;
- $("pay-symbol").textContent=selected.symbol;
- if(wallet.account){
-  const bal=await paymentBalance(selected);const display=toUnits(bal,selected.decimals);
-  $("payment-balance").textContent=`Balance: ${Number(display).toLocaleString(undefined,{maximumFractionDigits:5})} ${selected.symbol}`;
-  $("max-balance").textContent=`Available: ${Number(display).toLocaleString(undefined,{maximumFractionDigits:5})}`;
-  $("max-button").dataset.max=display;
-  $("amount-slider").max=String(Math.max(1,Number(display)*1000));$("slider-max-label").textContent=`${Number(display).toLocaleString(undefined,{maximumFractionDigits:4})} ${selected.symbol}`;
-  const allowanceValue=await allowance(selected);
-  const amount=$("pay-amount").value;
-  if(allowanceValue!==null&&amount){try{const q=await quote(amount,selected);$("allowance-row").classList.toggle("hidden",BigInt(allowanceValue)>=BigInt(q.paymentRaw))}catch{$("allowance-row").classList.add("hidden")}}else $("allowance-row").classList.add("hidden");
- }else{$("payment-balance").textContent="Connect wallet";$("max-balance").textContent=""}
- await updateEstimate();
-}
-async function updateEstimate(){
- const amount=$("pay-amount").value;
- if(!selected||!amount){$("estimated-output").textContent=`— ${saleSymbol}`;$("buy-button").disabled=true;$("buy-button").textContent="Enter an amount";return}
- try{
-  const q=await quote(amount,selected);$("estimated-output").textContent=`${Number(q.output).toLocaleString(undefined,{maximumFractionDigits:5})} ${saleSymbol}`;
-  $("buy-button").disabled=!wallet.account||Number(amount)<=0;$("buy-button").textContent="Buy TEST tokens";
- }catch(e){$("estimated-output").textContent="Invalid amount";$("buy-button").disabled=true;$("buy-button").textContent="Check amount"}
-}
-async function connect(){
- try{await connectWallet();clearNotice();$("wallet-prompt").classList.add("hidden");$("purchase-form").classList.remove("hidden");await checkOwnerRace();await updatePaymentState();toast("Wallet connected.");}
- catch(e){toast(e.message||"Wallet connection failed.",true)}
-}
-async function walletChanged(){
- ownerCheckSeq++;resetWallet();$("wallet-prompt").classList.remove("hidden");$("purchase-form").classList.add("hidden");setOwnerNav();
- if(wallet.chainId!==CONFIG.chainId)showNotice("Switch to Polygon Amoy (Chain ID 80002) to use the sale contract.");
- else{clearNotice();if(wallet.account){try{await connect()}catch{}}}
-}
-async function refreshAnalytics(){
- try{
-  analytics=await loadAnalytics();
-  $("total-purchases").textContent=analytics.purchaseCount.toLocaleString();
-  $("total-distributed").textContent=`${Number(toUnits(analytics.sold,saleDecimals)).toLocaleString(undefined,{maximumFractionDigits:3})} ${saleSymbol}`;
-  $("unique-buyers").textContent=analytics.buyers.length?new Set(analytics.parsed.map(x=>x.buyer)).size.toLocaleString():"0";
-  renderSalesChart(analytics.daily,saleDecimals,saleSymbol);
-  $("payment-usage").innerHTML='<div class="empty-state">Payment-token attribution is not available from TokenPurchased logs alone. Inspect transaction input and native value for each purchase.</div>';
-  $("top-buyers").innerHTML=analytics.buyers.map(([a,v],i)=>`<div class="table-row"><span>${i+1}. ${short(a)}</span><b>${Number(toUnits(v,saleDecimals)).toLocaleString(undefined,{maximumFractionDigits:3})} ${saleSymbol}</b></div>`).join("")||'<div class="empty-state">No purchases indexed yet.</div>';
-  const ev=analytics.parsed.slice(-15).reverse().map(x=>({tx:x.tx,title:"Token purchased",detail:`${short(x.buyer)} · ${Number(toUnits(x.amount,saleDecimals)).toLocaleString(undefined,{maximumFractionDigits:3})} ${saleSymbol}`}));
-  renderActivity("public-activity",ev,"No confirmed purchases found.");
- }catch(e){console.error(e);$("public-activity").innerHTML=`<div class="empty-state">Analytics unavailable: ${e.message}</div>`}
-}
-async function refreshAdmin(){
- if(!wallet.isOwner)return;
- await populateAdmin(tokens);
- const logs=await readWeb3.eth.getPastLogs({fromBlock:"earliest",toBlock:"latest",address:CONFIG.contract});
- renderActivity("admin-events",logs.slice(-20).reverse().map(x=>({tx:x.transactionHash,title:"Contract event",detail:`Block ${x.blockNumber}`})),"No contract events found.");
-}
-async function buy(){
- try{
-  const amount=$("pay-amount").value;const q=await quote(amount,selected);
-  if(!confirm(`Purchase estimate: ${q.output} ${saleSymbol}\nPayment: ${amount} ${selected.symbol}\nContinue to wallet?`))return;
-  $("buy-button").disabled=true;$("buy-button").textContent="Confirm in wallet…";
-  const receipt=await purchase(amount,selected);toast("Purchase confirmed on-chain.");$("pay-amount").value="";$("amount-slider").value=0;await updatePaymentState();await refreshSale();await refreshAnalytics();
-  renderActivity("user-activity",[{tx:receipt.transactionHash,title:"Purchase submitted",detail:`${amount} ${selected.symbol}`}]);
- }catch(e){toast(e.message||"Purchase failed.",true)}finally{$("buy-button").disabled=false;await updateEstimate()}
-}
-async function approveCurrent(){
- try{const amount=$("pay-amount").value;if(!amount)throw new Error("Enter the amount you want to spend first.");$("approve-button").disabled=true;await approvePayment(selected,amount);toast("Token approval confirmed.");await updatePaymentState()}catch(e){toast(e.message||"Approval failed.",true)}finally{$("approve-button").disabled=false}
-}
-function bindUI(){
- document.querySelectorAll(".nav-link").forEach(b=>b.addEventListener("click",()=>showView(b.dataset.view)));
- $("wallet-button").addEventListener("click",()=>wallet.account?toast("Disconnecting clears this dApp session only; it does not revoke wallet-site permissions."):connect());
- $("connect-inline").addEventListener("click",connect);
- $("payment-token").addEventListener("change",updatePaymentState);
- $("pay-amount").addEventListener("input",async()=>{const v=Number($("pay-amount").value);$("amount-slider").value=String(Math.min(Number($("amount-slider").max),Math.max(0,v*1000)));await updatePaymentState()});
- $("amount-slider").addEventListener("input",async()=>{const v=Number($("amount-slider").value)/1000;$("pay-amount").value=v?String(v):"";await updatePaymentState()});
- $("max-button").addEventListener("click",()=>{$("pay-amount").value=$("max-button").dataset.max||"";updatePaymentState()});
- $("buy-button").addEventListener("click",buy);$("approve-button").addEventListener("click",approveCurrent);
- $("refresh-analytics").addEventListener("click",refreshAnalytics);$("refresh-activity").addEventListener("click",async()=>{if(wallet.account)await refreshPaymentTokens()});
- $("refresh-admin-events").addEventListener("click",refreshAdmin);
- bindAdmin(refreshAdmin);
-}
-async function boot(){
- bindUI();$("contract-link").href=`${CONFIG.explorer}/address/${CONFIG.contract}`;$("contract-link").textContent="View contract on Polygonscan ↗";
- try{await initRead();await refreshSale();await refreshPaymentTokens();await refreshAnalytics();}
- catch(e){showNotice(`Unable to initialize the sale interface: ${e.message}`);console.error(e)}
- bindWalletEvents(walletChanged);
- if(window.ethereum){
-  try{const accts=await window.ethereum.request({method:"eth_accounts"});if(accts.length){wallet.account=accts[0];wallet.chainId=Number(await window.ethereum.request({method:"eth_chainId"}));if(wallet.chainId===CONFIG.chainId)await connect();else showNotice("Switch to Polygon Amoy to connect to this sale.")}}catch{}
- }
- refreshTimer=setInterval(async()=>{try{await refreshSale();await refreshAnalytics();if(wallet.account)await updatePaymentState()}catch(e){console.warn(e)}},CONFIG.pollMs);
- window.addEventListener("grand-sale-refresh",async()=>{await refreshSale();await refreshPaymentTokens()});
-}
+function setOwnerNav(){document.querySelector(".admin-nav").classList.toggle("hidden",!wallet.isOwner);networkUI();if(!wallet.isOwner&&document.querySelector(".nav-link.active")?.dataset.view==="admin")showView("user")}
+async function checkOwnerRace(){const seq=++ownerCheckSeq,account=wallet.account,chain=wallet.chainId;const result=await verifyOwner();if(seq!==ownerCheckSeq||account!==wallet.account||chain!==wallet.chainId)return false;setOwnerNav();return result}
+async function refreshSale(){const [state,bal]=await Promise.all([saleState(),inventory()]);$("sale-status").textContent=state.paused?"Sale paused":"Sale active";$("sale-status").classList.toggle("paused",state.paused);$("sale-state").textContent=state.paused?"Paused":"Active";$("inventory").textContent=`${fmt(toUnits(bal,saleDecimals))} ${saleSymbol}`;$("overview-inventory").textContent=`${fmt(toUnits(bal,saleDecimals))} ${saleSymbol}`;$("contract-short").textContent=short(CONFIG.contract);$("token-short").textContent=short(await contract.methods.token().call());$("sale-symbol-label").textContent=saleSymbol;$("receive-symbol").textContent=saleSymbol;if(wallet.account&&wallet.chainId===CONFIG.chainId)await refreshSaleWalletBalance();}
+
+async function refreshSaleWalletBalance(){if(!wallet.account||wallet.chainId!==CONFIG.chainId){$("sale-wallet-balance").textContent="Connect on Polygon Amoy";return}try{const raw=await saleToken.methods.balanceOf(wallet.account).call();$("sale-wallet-balance").textContent=`${fmt(toUnits(raw,saleDecimals))} ${saleSymbol}`}catch(e){$("sale-wallet-balance").textContent="Balance unavailable"}}
+async function addSaleTokenToWallet(){if(!wallet.account||!window.ethereum)throw new Error("Connect your wallet first.");const symbol=saleSymbol,decimals=saleDecimals;await window.ethereum.request({method:"wallet_watchAsset",params:{type:"ERC20",options:{address:saleTokenAddress,symbol,decimals}}});toast(`${symbol} token added to wallet.`)}
+async function sendSaleTokens(){try{if(!wallet.account||wallet.chainId!==CONFIG.chainId)throw new Error("Connect your wallet to Polygon Amoy first.");const to=$("send-recipient").value.trim(),amount=$("send-amount").value;if(!Web3.utils.isAddress(to))throw new Error("Enter a valid recipient wallet address.");const raw=fromUnits(amount,saleDecimals),bal=BigInt(await saleToken.methods.balanceOf(wallet.account).call());if(raw>bal)throw new Error("Insufficient sale-token balance.");const txToken=tokenContract(saleTokenAddress,wallet.web3);const receipt=await txToken.methods.transfer(to,raw.toString()).send({from:wallet.account});$("send-amount").value="";await refreshSaleWalletBalance();balances.clear();await updatePaymentState(true);toast("Sale-token transfer confirmed.");renderActivity("user-activity",[{tx:receipt.transactionHash,title:"Sale tokens transferred",detail:`${amount} ${saleSymbol} to ${short(to)}`}])}catch(e){toast(e.message||"Token transfer failed.",true)}}
+async function refreshPaymentTokens(){const previous=$("payment-token").value||selected?.address;tokens=await getPaymentTokens();const sel=$("payment-token");sel.replaceChildren();for(const t of tokens)sel.add(new Option(`${t.symbol} · ${t.name}`,t.address));selected=tokens.find(t=>t.address.toLowerCase()===String(previous||"").toLowerCase())||tokens[0]||null;if(selected)sel.value=selected.address;if(!selected){sel.add(new Option("No accepted payment tokens configured",""));$("pay-amount").value="";$("receive-amount").value="";$("buy-button").disabled=true;await updateEstimate(false);return}await updatePaymentState();}
+function selectedToken(){const address=$("payment-token").value;return tokens.find(t=>t.address.toLowerCase()===address.toLowerCase())||selected}
+function maxSpendableRaw(token){const raw=balances.get(token.address.toLowerCase())||0n;if(token.address.toLowerCase()===CONFIG.native.toLowerCase()){const reserve=10n**16n;return raw>reserve?raw-reserve:0n}return raw}
+async function refreshAllPaymentBalances(){if(!wallet.account||wallet.chainId!==CONFIG.chainId)return;const results=await Promise.allSettled(tokens.map(async t=>[t.address.toLowerCase(),BigInt(await paymentBalance(t))]));for(const r of results)if(r.status==="fulfilled")balances.set(r.value[0],r.value[1])}
+async function updatePaymentState(refreshBalance=true){selected=selectedToken();if(!selected)return;$("pay-symbol").textContent=selected.symbol;$("receive-symbol").textContent=saleSymbol;$("reward-estimate").textContent=Number(selected.reward||0)>0?`Configured reward: ${selected.reward}% · eligibility is determined by the smart contract.`:"No reward percentage is currently configured for this payment token.";$("payment-balance").textContent="Balance: loading…";if(wallet.account&&wallet.chainId===CONFIG.chainId){try{if(refreshBalance||!balances.has(selected.address.toLowerCase()))await refreshAllPaymentBalances();const raw=balances.get(selected.address.toLowerCase())??0n,display=toUnits(raw,selected.decimals);$("payment-balance").textContent=`Balance: ${fmt(display,6)} ${selected.symbol}`;$("payment-balance").dataset.max=toUnits(maxSpendableRaw(selected),selected.decimals);$("slider-max-label").textContent=`100% · ${fmt(toUnits(maxSpendableRaw(selected),selected.decimals),5)} ${selected.symbol}`;const allow=await allowance(selected);const amount=$("pay-amount").value;if(allow!==null&&amount){try{const q=await quote(amount,selected);$("allowance-row").classList.toggle("hidden",BigInt(allow)>=BigInt(q.paymentRaw))}catch{$("allowance-row").classList.add("hidden")}}else $("allowance-row").classList.add("hidden");}catch(e){$("payment-balance").textContent="Balance unavailable";console.warn(e)}}else{$("payment-balance").textContent=wallet.account?"Switch to Polygon Amoy":"Connect wallet";$("allowance-row").classList.add("hidden")}await updateEstimate(false)}
+function syncSlider(){if(!selected||!wallet.account||wallet.chainId!==CONFIG.chainId)return;try{const max=maxSpendableRaw(selected);const amount=fromUnits($("pay-amount").value||"0",selected.decimals);$("amount-slider").value=String(max>0n?Number(amount*1000n/max>1000n?1000n:amount*1000n/max):0)}catch{$("amount-slider").value="0"}}
+async function updateEstimate(updateReverse=true){if(!selected){$("estimated-output").textContent=`— ${saleSymbol}`;$("buy-button").disabled=true;return}const amount=$("pay-amount").value;if(!amount||Number(amount)<=0){if(updateReverse)$("receive-amount").value="";$("estimated-output").textContent=`— ${saleSymbol}`;$("buy-button").disabled=true;$("buy-button").textContent="Enter an amount";return}try{const q=await quote(amount,selected);if(updateReverse)$("receive-amount").value=q.output;$("estimated-output").textContent=`${fmt(q.output)} ${saleSymbol}`;const supported=wallet.account&&wallet.chainId===CONFIG.chainId;$("buy-button").disabled=!supported||!q.outputRaw||BigInt(q.outputRaw)<=0n;$("buy-button").textContent=supported?`Buy ${saleSymbol}`:"Switch network to buy";syncSlider()}catch(e){$("estimated-output").textContent=e.message;$("buy-button").disabled=true;$("buy-button").textContent="Rate unavailable"}}
+async function paymentInputChanged(){if(!selected)return;await updateEstimate(true);syncSlider();if(wallet.account&&wallet.chainId===CONFIG.chainId){try{const a=await allowance(selected),amount=$("pay-amount").value;if(a!==null&&amount){const q=await quote(amount,selected);$("allowance-row").classList.toggle("hidden",BigInt(a)>=BigInt(q.paymentRaw))}else $("allowance-row").classList.add("hidden")}catch{}}}
+async function receiveInputChanged(){if(!selected)return;const value=$("receive-amount").value;if(!value||Number(value)<=0){$("pay-amount").value="";$("amount-slider").value="0";await updateEstimate(false);return}try{$("pay-amount").value=paymentForSaleAmount(value,selected);await updateEstimate(false);syncSlider()}catch(e){$("estimated-output").textContent=e.message;$("buy-button").disabled=true}}
+async function connect(){try{await connectWallet();clearNotice();await onWalletReady();toast("Wallet connected.")}catch(e){toast(e.message||"Wallet connection failed.",true)}}
+async function onWalletReady(){networkUI();if(wallet.chainId!==CONFIG.chainId){showNotice(`Your wallet is connected to ${chainLabel(wallet.chainId)}. Switch to Polygon Amoy (Chain ID 80002) to purchase or manage the sale.`);$("wallet-prompt").classList.remove("hidden");$("purchase-form").classList.add("hidden");await checkOwnerRace();return}clearNotice();$("wallet-prompt").classList.add("hidden");$("purchase-form").classList.remove("hidden");balances.clear();await checkOwnerRace();await updatePaymentState(true);await refreshSaleWalletBalance();if(wallet.isOwner)await refreshAdmin()}
+async function walletChanged(){ownerCheckSeq++;balances.clear();networkUI();if(!wallet.account){resetWallet();setOwnerNav();$("wallet-prompt").classList.remove("hidden");$("purchase-form").classList.add("hidden");$("payment-balance").textContent="Connect wallet";clearNotice();return}await onWalletReady()}
+async function switchChain(){try{await switchToSaleNetwork();await onWalletReady();toast("Connected to Polygon Amoy.")}catch(e){toast(e.message||"Unable to switch network.",true)}}
+async function changeAccount(){try{await changeWallet();await onWalletReady();toast("Wallet account changed.")}catch(e){toast(e.message||"Unable to change wallet.",true)}}
+async function refreshAnalytics(){try{analytics=await loadAnalytics();$("total-purchases").textContent=analytics.purchaseCount.toLocaleString();$("total-distributed").textContent=`${fmt(toUnits(analytics.sold,saleDecimals),3)} ${saleSymbol}`;$("unique-buyers").textContent=analytics.buyers.length?new Set(analytics.parsed.map(x=>x.buyer)).size.toLocaleString():"0";renderSalesChart(analytics.daily,saleDecimals,saleSymbol);$("payment-usage").innerHTML='<div class="empty-state">Payment-token attribution is read from transaction data where available; purchase event logs alone do not identify the asset.</div>';$ ("top-buyers").innerHTML=analytics.buyers.map(([a,v],i)=>`<div class="table-row"><span>${i+1}. ${short(a)}</span><b>${fmt(toUnits(v,saleDecimals),3)} ${saleSymbol}</b></div>`).join("")||'<div class="empty-state">No purchases indexed yet.</div>';renderActivity("public-activity",analytics.parsed.slice(-15).reverse().map(x=>({tx:x.tx,title:"Token purchased",detail:`${short(x.buyer)} · ${fmt(toUnits(x.amount,saleDecimals),3)} ${saleSymbol}`})),"No confirmed purchases found.")}catch(e){console.error(e);$("public-activity").innerHTML=`<div class="empty-state">Analytics unavailable: ${e.message}</div>`}}
+async function refreshAdmin(){if(!wallet.isOwner)return;await populateAdmin(tokens);try{const logs=await readWeb3.eth.getPastLogs({fromBlock:"earliest",toBlock:"latest",address:CONFIG.contract});renderActivity("admin-events",logs.slice(-20).reverse().map(x=>({tx:x.transactionHash,title:"Contract event",detail:`Block ${x.blockNumber}`})),"No contract events found.")}catch(e){$("admin-events").textContent=`Unable to load events: ${e.message}`}}
+async function buy(){try{if(!wallet.account||wallet.chainId!==CONFIG.chainId)throw new Error("Connect your wallet to Polygon Amoy first.");const amount=$("pay-amount").value,q=await quote(amount,selected);if(BigInt(q.paymentRaw)>maxSpendableRaw(selected))throw new Error("Insufficient balance after reserving native POL for gas.");if(!confirm(`Purchase estimate: ${q.output} ${saleSymbol}\nPayment: ${amount} ${selected.symbol}\nContinue to wallet?`))return;$("buy-button").disabled=true;$("buy-button").textContent="Confirm in wallet…";const receipt=await purchase(amount,selected);toast("Purchase confirmed on-chain.");$("pay-amount").value="";$("receive-amount").value="";$("amount-slider").value=0;balances.clear();await refreshSale();await refreshSaleWalletBalance();await refreshPaymentTokens();await refreshAnalytics();renderActivity("user-activity",[{tx:receipt.transactionHash,title:"Purchase confirmed",detail:`${amount} ${selected.symbol}`}]);}catch(e){toast(e.message||"Purchase failed.",true)}finally{await updateEstimate(false)}}
+async function approveCurrent(){try{const amount=$("pay-amount").value;if(!amount)throw new Error("Enter the amount you want to spend first.");$("approve-button").disabled=true;await approvePayment(selected,amount);toast("Token approval confirmed.");balances.clear();await refreshPaymentTokens()}catch(e){toast(e.message||"Approval failed.",true)}finally{$("approve-button").disabled=false}}
+function bindUI(){document.querySelectorAll(".nav-link").forEach(b=>b.addEventListener("click",()=>showView(b.dataset.view)));$("wallet-button").addEventListener("click",()=>wallet.account?changeAccount():connect());$("connect-inline").addEventListener("click",connect);$("switch-chain").addEventListener("click",switchChain);$("change-wallet").addEventListener("click",changeAccount);$("payment-token").addEventListener("change",async()=>{selected=selectedToken();$("pay-amount").value="";$("receive-amount").value="";$("amount-slider").value=0;await updatePaymentState(true)});$("pay-amount").addEventListener("input",paymentInputChanged);$("receive-amount").addEventListener("input",receiveInputChanged);$("amount-slider").addEventListener("input",async()=>{if(!selected)return;const max=maxSpendableRaw(selected);const raw=max*BigInt($("amount-slider").value)/1000n;$("pay-amount").value=raw?toUnits(raw,selected.decimals):"";await paymentInputChanged()});$("payment-balance").addEventListener("click",()=>{$("pay-amount").value=toUnits(maxSpendableRaw(selected),selected.decimals);paymentInputChanged()});$("max-button").addEventListener("click",()=>{$("pay-amount").value=toUnits(maxSpendableRaw(selected),selected.decimals);paymentInputChanged()});document.querySelectorAll("[data-percent]").forEach(b=>b.addEventListener("click",()=>{if(!selected)return;const max=maxSpendableRaw(selected);const raw=max*BigInt(b.dataset.percent)/100n;$("pay-amount").value=raw?toUnits(raw,selected.decimals):"";$("amount-slider").value=String(Number(b.dataset.percent)*10);paymentInputChanged()}));$("buy-button").addEventListener("click",buy);$("approve-button").addEventListener("click",approveCurrent);$("add-sale-token").addEventListener("click",()=>addSaleTokenToWallet().catch(e=>toast(e.message,true)));$("send-tokens").addEventListener("click",sendSaleTokens);$("refresh-analytics").addEventListener("click",refreshAnalytics);$("refresh-activity").addEventListener("click",async()=>{if(wallet.account)await updatePaymentState(true)});$("refresh-admin-events").addEventListener("click",refreshAdmin);bindAdmin(refreshAdmin,()=>tokens)}
+async function boot(){bindUI();$("contract-link").href=`${CONFIG.explorer}/address/${CONFIG.contract}`;$("contract-link").textContent="View contract on Polygonscan ↗";networkUI();try{await initRead();await refreshSale();await refreshPaymentTokens();await refreshAnalytics()}catch(e){showNotice(`Unable to initialize the sale interface: ${e.message}`);console.error(e)}bindWalletEvents(walletChanged);if(window.ethereum){try{const accts=await window.ethereum.request({method:"eth_accounts"});wallet.chainId=Number(await window.ethereum.request({method:"eth_chainId"}));if(accts.length){wallet.account=accts[0];wallet.web3=new Web3(window.ethereum);await onWalletReady()}else networkUI()}catch(e){console.warn(e)}}refreshTimer=setInterval(async()=>{try{await refreshSale();await refreshPaymentTokens();if(wallet.account&&wallet.chainId===CONFIG.chainId){await refreshSaleWalletBalance();if(wallet.isOwner)await refreshAdmin()}}catch(e){console.warn(e)}},CONFIG.pollMs);window.addEventListener("grand-sale-refresh",async()=>{await refreshSale();await refreshPaymentTokens();await refreshSaleWalletBalance();if(wallet.isOwner)await refreshAdmin()})}
 boot();
