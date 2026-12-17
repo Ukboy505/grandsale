@@ -1,13 +1,14 @@
 import {CONFIG} from "./config.js";
 import {contract,tokenContract,readWeb3,saleTokenAddress,saleDecimals,saleSymbol,toUnits,fromUnits,writeContract} from "./contract.js";
 import {wallet} from "./wallet.js";
+import {sendWalletTransaction,estimateWalletTransaction} from "./transactions.js";
 import {friendlyRateToRaw,rawRateToFriendly} from "./purchases.js";
 export async function adminCall(method,...args){
  if(!wallet.account||!wallet.web3||wallet.chainId!==CONFIG.chainId)throw new Error("Connect the owner wallet to Polygon Amoy first.");
  const currentOwner=await contract.methods.owner().call();
  if(currentOwner.toLowerCase()!==wallet.account.toLowerCase()){wallet.isOwner=false;window.dispatchEvent(new Event("grand-sale-owner-invalidated"));throw new Error("This wallet is no longer the sale owner. Owner access has been closed.")}
  wallet.isOwner=true;
- return writeContract(wallet.web3).methods[method](...args).send({from:wallet.account});
+ return sendWalletTransaction(writeContract(wallet.web3).methods[method](...args),{from:wallet.account,web3:wallet.web3});
 }
 function option(value,label){const o=document.createElement("option");o.value=value;o.textContent=label;return o}
 function byAddress(items,address){return items.find(x=>x.address.toLowerCase()===String(address||"").toLowerCase())}
@@ -56,14 +57,25 @@ async function populateWithdraw(tokens,knownAssets){
  for(const result of balances){
   if(result.status!=="fulfilled"){console.warn("A treasury asset balance could not be read.",result.reason);continue}
   const {asset,raw}=result.value;if(BigInt(raw)<=0n)continue;
-  select.append(option(asset.address,`${asset.symbol} · ${Number(toUnits(raw,asset.decimals)).toLocaleString(undefined,{maximumFractionDigits:5})} available`));
+  select.append(option(asset.address,`${asset.symbol} · ${Number(toUnits(raw,asset.decimals)).toLocaleString(undefined,{maximumSignificantDigits:3})} available`));
  }
  if([...select.options].some(o=>o.value.toLowerCase()===String(prior).toLowerCase()))select.value=prior;
 }
 export function bindAdmin(refresh,tokensGetter,allAssetsGetter=tokensGetter){
  const bind=(id,method,args,after)=>document.getElementById(id).addEventListener("click",async event=>{
   const button=event.currentTarget;if(button.disabled)return;button.disabled=true;const original=button.textContent;button.textContent="Please wait…";
-  try{const values=await args();if(!values)return;await adminCall(method,...values);if(after)await after();window.dispatchEvent(new CustomEvent("grand-sale-toast",{detail:{message:"Transaction confirmed."}}));window.dispatchEvent(new Event("grand-sale-refresh"))}
+  try{
+   const values=await args();if(!values)return;
+   const labels={pause:"Pause the sale",unpause:"Resume the sale",addPaymentToken:"Add payment token",removePaymentToken:"Remove payment token",setRate:"Update payment rate",removeRate:"Remove payment rate",setMinBuyToReward:"Set reward minimum",removeMinBuyToReward:"Remove reward minimum",setReward:"Set purchase reward",removeReward:"Remove purchase reward",withdraw:"Withdraw treasury assets"};
+   const methodCall=writeContract(wallet.web3).methods[method](...values);
+   const feeEstimate=await estimateWalletTransaction(methodCall,{from:wallet.account,web3:wallet.web3});
+   const feeLabel=feeEstimate.feeWei?`Up to ${Number(toUnits(feeEstimate.feeWei,18)).toLocaleString(undefined,{maximumSignificantDigits:3})} POL (estimate)`:"Wallet will calculate the network fee";
+   const accepted=await window.grandSalePreview({title:`Review: ${labels[method]||method}`,message:"Review this owner action. The wallet will show the final transaction request and network fee before signing.",details:[["Action",labels[method]||method],["Contract",CONFIG.contract],["Arguments",values.map(value=>String(value)).join(" · ")||"None"],["Estimated network fee",feeLabel],["Network",`${CONFIG.chainName} · ${CONFIG.chainId}`]],confirmLabel:"Continue to wallet"});
+   if(!accepted)return;
+   const receipt=await adminCall(method,...values);
+   await window.grandSaleShowResult("Owner transaction confirmed",`${labels[method]||method} was confirmed on-chain.`,receipt);
+   if(after)await after();window.dispatchEvent(new Event("grand-sale-refresh"));
+  }
   catch(error){window.dispatchEvent(new CustomEvent("grand-sale-toast",{detail:{message:error.message||"Transaction failed.",error:true}}))}
   finally{button.disabled=false;button.textContent=original}
  });

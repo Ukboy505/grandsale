@@ -1,6 +1,7 @@
 import {CONFIG} from "./config.js";
 import {fromUnits,toUnits,saleDecimals,saleSymbol,tokenContract,writeContract} from "./contract.js";
 import {wallet,allowance,approve} from "./wallet.js";
+import {sendWalletTransaction} from "./transactions.js";
 
 // Contract quote: raw sale output = raw payment amount * raw rate.
 export async function quote(amount,token){
@@ -41,9 +42,9 @@ export async function purchase(amount,token){
  if(!wallet.account||wallet.chainId!==CONFIG.chainId||!wallet.web3)throw new Error("Connect your wallet to Polygon Amoy before purchasing.");
  const q=await quote(amount,token);
  const write=writeContract(wallet.web3);
- if(token.address.toLowerCase()===CONFIG.native.toLowerCase())return write.methods.buyWithNative().send({from:wallet.account,value:q.paymentRaw});
+ if(token.address.toLowerCase()===CONFIG.native.toLowerCase())return sendWalletTransaction(write.methods.buyWithNative(),{from:wallet.account,value:q.paymentRaw,web3:wallet.web3});
  const t=tokenContract(token.address,wallet.web3);
  const allow=BigInt(await t.methods.allowance(wallet.account,CONFIG.contract).call());
  if(allow<BigInt(q.paymentRaw))throw new Error("Insufficient allowance. Approve this payment token first.");
- return write.methods.buyWithToken(token.address,q.paymentRaw).send({from:wallet.account});
+ return sendWalletTransaction(write.methods.buyWithToken(token.address,q.paymentRaw),{from:wallet.account,web3:wallet.web3});
 }

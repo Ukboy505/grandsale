@@ -1,7 +1,7 @@
 import {CONFIG} from "./config.js";
 import {readWeb3,inventory,deploymentBlock} from "./contract.js";
 
-const CACHE_KEY=`grandsale.analytics.v3.${CONFIG.contract.toLowerCase()}`;
+const CACHE_KEY=`grandsale.analytics.v4.${CONFIG.contract.toLowerCase()}`;
 let deploymentBlockPromise=null,analyticsPromise=null;
 const timestampCache=new Map();
 function safeReadCache(){try{const value=JSON.parse(localStorage.getItem(CACHE_KEY)||"null");if(value&&Number.isInteger(value.lastBlock)&&Array.isArray(value.purchaseLogs)&&Array.isArray(value.rewardLogs))return value}catch{}return null}
@@ -28,7 +28,20 @@ export async function loadAnalytics(force=false){
   const cached=force?null:safeReadCache();
   let purchaseLogs=cached&&cached.lastBlock>=start?cached.purchaseLogs:[];
   let rewardLogs=cached&&cached.lastBlock>=start?cached.rewardLogs:[];
-  let lastScanned=cached&&cached.lastBlock>=start?cached.lastBlock:start-1;
+  let lastScanned=cached&&cached.lastBlock>=start?Math.min(cached.lastBlock,latest):start-1;
+  // Verify the cached checkpoint and rewind a short safety window to recover
+  // from reorganizations or caches written by older versions without hashes.
+  if(cached&&cached.lastBlock>=start){
+   let checkpointValid=false;
+   try{const checkpoint=await readWeb3.eth.getBlock(cached.lastBlock);checkpointValid=!!(checkpoint&&cached.lastBlockHash&&checkpoint.hash===cached.lastBlockHash)}catch{}
+   if(!checkpointValid){
+    timestampCache.clear();
+    const rewind=Math.max(start,Math.min(cached.lastBlock,latest)-100);
+    purchaseLogs=purchaseLogs.filter(log=>Number(log.blockNumber)<rewind);
+    rewardLogs=rewardLogs.filter(log=>Number(log.blockNumber)<rewind);
+    lastScanned=rewind-1;
+   }
+  }
   const from=Math.max(start,lastScanned+1);
   if(from<=latest){
    try{
@@ -39,7 +52,9 @@ export async function loadAnalytics(force=false){
     purchaseLogs=purchaseLogs.concat(purchases);rewardLogs=rewardLogs.concat(rewards);lastScanned=latest;
    }catch(error){if(!cached)throw error;console.warn("Showing cached sale analytics because the latest event range is temporarily unavailable.",error.message)}
   }
-  safeWriteCache({lastBlock:lastScanned,purchaseLogs,rewardLogs});
+  let lastBlockHash=null;
+  if(lastScanned>=start){try{lastBlockHash=(await readWeb3.eth.getBlock(lastScanned))?.hash||null}catch{}}
+  safeWriteCache({lastBlock:lastScanned,lastBlockHash,purchaseLogs,rewardLogs});
   const purchases=[],rewards=[];
   for(const log of purchaseLogs){
    try{const value=readWeb3.eth.abi.decodeLog([{indexed:true,name:"buyer",type:"address"},{indexed:false,name:"tokenAmount",type:"uint256"},{indexed:false,name:"paymentAmount",type:"uint256"}],log.data,log.topics.slice(1));purchases.push({kind:"purchase",buyer:value.buyer.toLowerCase(),amount:String(value.tokenAmount),paymentAmount:String(value.paymentAmount),blockNumber:Number(log.blockNumber),logIndex:Number(log.logIndex||0),tx:log.transactionHash})}

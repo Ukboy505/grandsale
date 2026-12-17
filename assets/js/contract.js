@@ -39,9 +39,17 @@ export async function initRead(){
   readWeb3=new Web3(new FailoverRpcProvider(CONFIG.rpcs||[CONFIG.rpc]));
   const chain=Number(await readWeb3.eth.getChainId());
   if(chain!==CONFIG.chainId)throw new Error(`The configured read service is on chain ${chain}, not ${CONFIG.chainName} (${CONFIG.chainId}).`);
+  const [saleCode,deploymentReceipt]=await Promise.all([readWeb3.eth.getCode(CONFIG.contract),readWeb3.eth.getTransactionReceipt(CONFIG.deploymentTx)]);
+  if(!saleCode||saleCode==="0x"||saleCode==="0x0")throw new Error("The configured GrandSale address has no deployed contract on Polygon Amoy. Check the deployment configuration.");
+  if(!deploymentReceipt||!deploymentReceipt.contractAddress||deploymentReceipt.contractAddress.toLowerCase()!==CONFIG.contract.toLowerCase())throw new Error("The configured deployment transaction does not verify the configured GrandSale contract address.");
   contract=new readWeb3.eth.Contract(ABI,CONFIG.contract);
+  const required=["owner","token","paused","minBuyToReward","rates","rewards","buyWithToken","buyWithNative"];
+  for(const name of required)if(!contract.methods[name])throw new Error(`The configured ABI is missing the required ${name} method.`);
   saleTokenAddress=await contract.methods.token().call();
   if(!Web3.utils.isAddress(saleTokenAddress))throw new Error("The sale contract returned an invalid sale-token address.");
+  if(CONFIG.saleTokenReference&&saleTokenAddress.toLowerCase()!==CONFIG.saleTokenReference.toLowerCase())throw new Error("The live GrandSale contract points to a different sale token than the configured deployment reference. Purchases have been disabled to prevent incorrect estimates.");
+  const saleCodeToken=await readWeb3.eth.getCode(saleTokenAddress);
+  if(!saleCodeToken||saleCodeToken==="0x"||saleCodeToken==="0x0")throw new Error("The sale-token address has no deployed token contract on Polygon Amoy.");
   saleToken=new readWeb3.eth.Contract(ERC20_ABI,saleTokenAddress);
   const [decimals,symbol]=await Promise.allSettled([saleToken.methods.decimals().call(),saleToken.methods.symbol().call()]);
   if(decimals.status!=="fulfilled")throw new Error("Unable to verify the sale token's decimal precision. The purchase calculator has been stopped to prevent incorrect amounts.");
@@ -107,6 +115,8 @@ async function inspectToken(address){
     let decimals=native?18:(Number.isInteger(candidate.decimals)?candidate.decimals:null);
     let symbol=candidate.symbol||"TOKEN",name=candidate.name||"Payment token";
     if(!native){
+      const code=await readWeb3.eth.getCode(address);
+      if(!code||code==="0x"||code==="0x0")throw new Error("No deployed token contract exists at this address on Polygon Amoy.");
       const t=tokenContract(address);
       const meta=await Promise.allSettled([t.methods.decimals().call(),t.methods.symbol().call(),t.methods.name().call()]);
       if(meta[0].status==="fulfilled")decimals=Number(meta[0].value);
@@ -128,7 +138,7 @@ export async function getPaymentTokens(force=false){
   return tokenRowsCache;
 }
 export function invalidatePaymentTokenCache(){tokenRowsCache=null;tokenRowsAt=0;discoveredTokenAt=0;discoveredTokenAddresses=null}
-export function fmt(raw,dec=18,max=5){try{return Number(toUnits(raw,dec)).toLocaleString(undefined,{maximumFractionDigits:max})}catch{return "—"}}
+export function fmt(raw,dec=18){try{return Number(toUnits(raw,dec)).toLocaleString(undefined,{maximumSignificantDigits:3})}catch{return "—"}}
 export function fromUnits(value,decimals){const input=String(value).trim();if(!/^\d+(\.\d*)?$/.test(input))throw new Error("Enter a valid amount.");const [a,b=""]=input.split(".");if(b.length>decimals)throw new Error(`Maximum ${decimals} decimal places.`);return BigInt(a+((b+"0".repeat(decimals)).slice(0,decimals)))}
 export function toUnits(raw,decimals){const n=BigInt(String(raw)),base=10n**BigInt(decimals),whole=n/base,fraction=(n%base).toString().padStart(decimals,"0").replace(/0+$/ ,"");return fraction?`${whole}.${fraction}`:String(whole)}
 export async function inventory(){return saleToken.methods.balanceOf(CONFIG.contract).call()}
