@@ -1,27 +1,64 @@
 import {CONFIG} from "./config.js";
-import {readWeb3,contract,saleToken,saleDecimals,saleSymbol,inventory,deploymentBlock,tokenContract,toUnits} from "./contract.js";
-const topic=readWeb3?.utils?.sha3("TokenPurchased(address,uint256,uint256)");
-export async function loadAnalytics(){
- const start=await deploymentBlock(), latest=Number(await readWeb3.eth.getBlockNumber());
- const logs=[];const purchaseTopic=readWeb3.utils.sha3("TokenPurchased(address,uint256,uint256)");
- for(let from=start;from<=latest;from+=CONFIG.analyticsChunk){
-   const to=Math.min(latest,from+CONFIG.analyticsChunk-1);
-   const part=await readWeb3.eth.getPastLogs({fromBlock:from,toBlock:to,address:CONFIG.contract,topics:[purchaseTopic]});
-   logs.push(...part);
+import {readWeb3,inventory,deploymentBlock} from "./contract.js";
+
+const CACHE_KEY=`grandsale.analytics.v3.${CONFIG.contract.toLowerCase()}`;
+let deploymentBlockPromise=null,analyticsPromise=null;
+const timestampCache=new Map();
+function safeReadCache(){try{const value=JSON.parse(localStorage.getItem(CACHE_KEY)||"null");if(value&&Number.isInteger(value.lastBlock)&&Array.isArray(value.purchaseLogs)&&Array.isArray(value.rewardLogs))return value}catch{}return null}
+function safeWriteCache(value){try{if(value.purchaseLogs.length+value.rewardLogs.length>12000)return;const json=JSON.stringify(value);if(json.length<3500000)localStorage.setItem(CACHE_KEY,json)}catch(error){console.warn("Analytics cache could not be saved.",error.message)}}
+async function getDeploymentBlock(){if(!deploymentBlockPromise)deploymentBlockPromise=deploymentBlock();return deploymentBlockPromise}
+async function fetchLogs(from,to,topic){
+ const logs=[];let cursor=from,span=CONFIG.analyticsChunk;
+ while(cursor<=to){
+  const end=Math.min(to,cursor+span-1);
+  try{logs.push(...await readWeb3.eth.getPastLogs({fromBlock:cursor,toBlock:end,address:CONFIG.contract,topics:[topic]}));cursor=end+1}
+  catch(error){if(span>250){span=Math.max(250,Math.floor(span/2));continue}throw error}
  }
- const buyers=new Map(), daily=new Map(), payments=new Map();let sold=0n;
- const parsed=[];
- for(const log of logs){
-  try{
-   const e=readWeb3.eth.abi.decodeLog([{indexed:true,name:"buyer",type:"address"},{indexed:false,name:"tokenAmount",type:"uint256"},{indexed:false,name:"paymentAmount",type:"uint256"}],log.data,log.topics.slice(1));
-   const amount=BigInt(e.tokenAmount);sold+=amount;const buyer=e.buyer.toLowerCase();buyers.set(buyer,(buyers.get(buyer)||0n)+amount);
-   const block=await readWeb3.eth.getBlock(log.blockNumber);const day=new Date(Number(block.timestamp)*1000).toISOString().slice(0,10);daily.set(day,(daily.get(day)||0n)+amount);
-   parsed.push({buyer,amount:amount.toString(),paymentAmount:e.paymentAmount,blockNumber:log.blockNumber,tx:log.transactionHash,day});
-  }catch(err){console.warn("Could not decode purchase event",err)}
- }
- const current=await inventory();
- const events=await readWeb3.eth.getPastLogs({fromBlock:Math.max(start,latest-3000),toBlock:"latest",address:CONFIG.contract});
- const uniqueEvents=new Map();
- for(const l of events.slice(-40).reverse())uniqueEvents.set(l.transactionHash,{tx:l.transactionHash,block:l.blockNumber,topics:l.topics});
- return {purchaseCount:logs.length,sold:sold.toString(),buyers:[...buyers].sort((a,b)=>a[1]>b[1]?-1:1).slice(0,10),daily:[...daily].sort((a,b)=>a[0].localeCompare(b[0])),inventory:current,events:[...uniqueEvents.values()].slice(0,15),parsed};
+ return logs;
+}
+async function blockTimestamp(blockNumber){
+ const key=String(blockNumber);if(timestampCache.has(key))return timestampCache.get(key);
+ const block=await readWeb3.eth.getBlock(blockNumber);const timestamp=Number(block.timestamp);timestampCache.set(key,timestamp);return timestamp;
+}
+async function mapLimit(items,limit,worker){const output=new Array(items.length);let cursor=0;const runners=Array.from({length:Math.min(limit,items.length)},async()=>{while(true){const i=cursor++;if(i>=items.length)return;output[i]=await worker(items[i],i)}});await Promise.all(runners);return output}
+export async function loadAnalytics(force=false){
+ if(analyticsPromise)return analyticsPromise;
+ analyticsPromise=(async()=>{
+  const start=await getDeploymentBlock(),latest=Number(await readWeb3.eth.getBlockNumber());
+  const cached=force?null:safeReadCache();
+  let purchaseLogs=cached&&cached.lastBlock>=start?cached.purchaseLogs:[];
+  let rewardLogs=cached&&cached.lastBlock>=start?cached.rewardLogs:[];
+  let lastScanned=cached&&cached.lastBlock>=start?cached.lastBlock:start-1;
+  const from=Math.max(start,lastScanned+1);
+  if(from<=latest){
+   try{
+    const [purchases,rewards]=await Promise.all([
+     fetchLogs(from,latest,readWeb3.utils.sha3("TokenPurchased(address,uint256,uint256)")),
+     fetchLogs(from,latest,readWeb3.utils.sha3("RewardGranted(address,address,uint256,uint256)"))
+    ]);
+    purchaseLogs=purchaseLogs.concat(purchases);rewardLogs=rewardLogs.concat(rewards);lastScanned=latest;
+   }catch(error){if(!cached)throw error;console.warn("Showing cached sale analytics because the latest event range is temporarily unavailable.",error.message)}
+  }
+  safeWriteCache({lastBlock:lastScanned,purchaseLogs,rewardLogs});
+  const purchases=[],rewards=[];
+  for(const log of purchaseLogs){
+   try{const value=readWeb3.eth.abi.decodeLog([{indexed:true,name:"buyer",type:"address"},{indexed:false,name:"tokenAmount",type:"uint256"},{indexed:false,name:"paymentAmount",type:"uint256"}],log.data,log.topics.slice(1));purchases.push({kind:"purchase",buyer:value.buyer.toLowerCase(),amount:String(value.tokenAmount),paymentAmount:String(value.paymentAmount),blockNumber:Number(log.blockNumber),logIndex:Number(log.logIndex||0),tx:log.transactionHash})}
+   catch(error){console.warn("A purchase event could not be decoded.",error.message)}
+  }
+  for(const log of rewardLogs){
+   try{const value=readWeb3.eth.abi.decodeLog([{indexed:true,name:"buyer",type:"address"},{indexed:true,name:"paymentToken",type:"address"},{indexed:false,name:"tokenAmount",type:"uint256"},{indexed:false,name:"rewardAmount",type:"uint256"}],log.data,log.topics.slice(1));const reward=BigInt(value.rewardAmount);if(reward>0n)rewards.push({kind:"reward",buyer:value.buyer.toLowerCase(),amount:reward.toString(),paymentToken:value.paymentToken,blockNumber:Number(log.blockNumber),logIndex:Number(log.logIndex||0),tx:log.transactionHash})}
+   catch(error){console.warn("A reward event could not be decoded.",error.message)}
+  }
+  const allEvents=[...purchases,...rewards].sort((a,b)=>a.blockNumber-b.blockNumber||a.logIndex-b.logIndex),uniqueBlocks=[...new Set(allEvents.map(x=>x.blockNumber))];
+  const timestampPairs=await mapLimit(uniqueBlocks,8,async block=>[block,await blockTimestamp(block)]),timestampMap=new Map(timestampPairs);
+  const buyers=new Map(),daily=new Map();let distributed=0n,rewardTotal=0n;
+  for(const item of allEvents){
+   const amount=BigInt(item.amount),day=new Date(timestampMap.get(item.blockNumber)*1000).toISOString().slice(0,10);
+   distributed+=amount;if(item.kind==="reward")rewardTotal+=amount;
+   buyers.set(item.buyer,(buyers.get(item.buyer)||0n)+amount);daily.set(day,(daily.get(day)||0n)+amount);item.day=day;
+  }
+  const current=await inventory();
+  return {purchaseCount:purchases.length,rewardCount:rewards.length,rewardTotal:rewardTotal.toString(),sold:distributed.toString(),buyers:[...buyers].sort((a,b)=>a[1]>b[1]?-1:a[1]<b[1]?1:0).slice(0,10),daily:[...daily].sort((a,b)=>a[0].localeCompare(b[0])),inventory:current,parsed:allEvents};
+ })();
+ try{return await analyticsPromise}finally{analyticsPromise=null}
 }

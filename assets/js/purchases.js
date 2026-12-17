@@ -36,8 +36,9 @@ export function rawRateToFriendly(raw,paymentDecimals,saleTokenDecimals){
  if(!rem)return whole.toString();
  return `${whole}.${rem.toString().padStart(saleTokenDecimals,"0").replace(/0+$/ ,"")}`;
 }
-export async function approvePayment(token,amount){const raw=(await quote(amount,token)).paymentRaw;return approve(token,raw);}
+export async function approvePayment(token,amount){if(token.address.toLowerCase()===CONFIG.native.toLowerCase())throw new Error("Native POL does not require token approval.");const raw=(await quote(amount,token)).paymentRaw;return approve(token,raw);}
 export async function purchase(amount,token){
+ if(!wallet.account||wallet.chainId!==CONFIG.chainId||!wallet.web3)throw new Error("Connect your wallet to Polygon Amoy before purchasing.");
  const q=await quote(amount,token);
  const write=writeContract(wallet.web3);
  if(token.address.toLowerCase()===CONFIG.native.toLowerCase())return write.methods.buyWithNative().send({from:wallet.account,value:q.paymentRaw});
