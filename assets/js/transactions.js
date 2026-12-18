@@ -1,79 +1,118 @@
 /**
- * Shared wallet transaction pipeline. Gas is estimated against the injected
- * wallet provider when available. A transient RPC transport failure does not
- * block MetaMask: the transaction is submitted without a gas override so the
- * wallet can perform its own estimation and show its normal confirmation UI.
+ * Wallet-native transaction pipeline.
+ *
+ * Do not pre-estimate gas or override fee fields here. The connected wallet
+ * must simulate the exact request it will sign and choose its own gas/fee
+ * parameters. This mirrors the working legacy dApp's .send({ from }) flow,
+ * while retaining chain checks, receipt validation, and transaction-hash
+ * recovery when receipt polling fails after broadcast.
  */
 import { CONFIG } from "./config.js";
 
 function isTransientRpcError(error) {
   const status = Number(error?.status || error?.statusCode || error?.response?.status || 0);
   if ([408, 425, 429].includes(status) || status >= 500) return true;
+  const code = Number(error?.code);
+  if ([-32005, -32603].includes(code)) return true;
   const message = [error?.message, error?.cause?.message, error?.data?.message]
     .filter(Boolean).join(" ").toLowerCase();
-  return /timeout|timed out|aborted|network error|failed to fetch|fetch failed|connection reset|socket hang up|gateway|temporarily unavailable|\b(408|429|5\d\d)\b/.test(message);
+  return /timeout|timed out|aborted|network error|failed to fetch|fetch failed|connection reset|socket hang up|gateway|temporarily unavailable|rate.?limit|\b(408|429|5\d\d)\b/.test(message);
 }
 
-function explainEstimateError(error) {
-  const reason = error?.reason || error?.data?.message || error?.cause?.message || error?.message || "Unknown gas-estimation error";
-  const data = error?.data?.data || error?.data || error?.cause?.data;
-  const detail = typeof data === "string" && data !== "0x" ? ` Revert data: ${data}` : "";
-  return `${reason}.${detail}`;
+function attachTransactionDetails(error, hash) {
+  const original = error instanceof Error ? error : new Error(String(error || "Unknown wallet error"));
+  const transactionHash = hash || original.transactionHash || original.receipt?.transactionHash || null;
+  const reason = original?.cause?.message || original?.data?.message || original?.reason || original?.message || "Unknown wallet error";
+  const wrapped = new Error(transactionHash
+    ? `Transaction ${transactionHash} was submitted, but confirmation could not be verified. ${reason}`
+    : reason);
+  wrapped.name = original.name || "TransactionError";
+  wrapped.code = original.code;
+  wrapped.cause = original;
+  wrapped.transactionHash = transactionHash;
+  wrapped.submitted = !!transactionHash;
+  wrapped.explorerUrl = transactionHash ? `${CONFIG.explorer}/tx/${transactionHash}` : null;
+  return wrapped;
 }
 
+/**
+ * Retained as a compatibility export for callers that need transaction
+ * readiness information. Gas is intentionally delegated to the wallet.
+ */
 export async function estimateWalletTransaction(method, options = {}) {
   const { web3, expectedChainId = CONFIG.chainId, ...tx } = options;
-  const from = tx.from;
-  if (!from) throw new Error("The connected wallet address is unavailable.");
+  if (!tx.from) throw new Error("The connected wallet address is unavailable.");
   if (!web3) throw new Error("The connected wallet transaction provider is unavailable.");
-  if (Number(expectedChainId) !== CONFIG.chainId) throw new Error(`Wallet network state is not ${CONFIG.chainName}. Switch networks before retrying.`);
+  if (Number(expectedChainId) !== CONFIG.chainId) {
+    throw new Error(`Wallet network state is not ${CONFIG.chainName}. Switch networks before retrying.`);
+  }
   try {
     const chainId = Number(await web3.eth.getChainId());
-    if (chainId !== CONFIG.chainId) throw new Error(`Wallet network changed to chain ${chainId}. Switch back to ${CONFIG.chainName} before retrying.`);
+    if (chainId !== CONFIG.chainId) {
+      throw new Error(`Wallet network changed to chain ${chainId}. Switch back to ${CONFIG.chainName} before retrying.`);
+    }
   } catch (error) {
     if (!isTransientRpcError(error)) throw error;
-    // The app has already checked the selected wallet network. If this
-    // redundant chain read times out, continue and let the injected wallet
-    // validate the chain when the transaction is submitted.
-    console.warn("Wallet chain verification RPC timed out; continuing to wallet-side validation.", error?.message || error);
+    console.warn("Wallet chain read is temporarily unavailable; the wallet will validate the active chain when signing.", error?.message || error);
   }
-  let estimate;
-  try {
-    estimate = BigInt(await method.estimateGas({ ...tx, from }));
-  } catch (error) {
-    if (isTransientRpcError(error)) {
-      console.warn("RPC gas estimation timed out; handing gas estimation to the connected wallet.", error?.message || error);
-      return { gas: null, walletEstimate: true, feeWei: null };
-    }
-    throw new Error(`Gas estimation failed; no transaction was submitted. ${explainEstimateError(error)}`);
-  }
-  if (estimate <= 0n) throw new Error("The wallet returned an invalid gas estimate. No transaction was submitted.");
-  const gas = (estimate * 120n + 99n) / 100n;
-  return { gas: gas.toString(), walletEstimate: false, feeWei: null };
+  return { gas: null, walletEstimate: true, feeWei: null };
 }
 
 export async function sendWalletTransaction(method, options = {}) {
   const { web3, expectedChainId = CONFIG.chainId, ...tx } = options;
   const from = tx.from;
-  const estimate = await estimateWalletTransaction(method, { ...tx, from, web3, expectedChainId });
-  const prepared = { ...tx, from };
-  // If RPC estimation timed out, omit gas entirely. MetaMask then estimates
-  // from the exact transaction and presents its native confirmation screen.
-  if (estimate.gas) prepared.gas = estimate.gas;
+  if (!from) throw new Error("The connected wallet address is unavailable.");
+  if (!web3) throw new Error("The connected wallet transaction provider is unavailable.");
+  if (Number(expectedChainId) !== CONFIG.chainId) {
+    throw new Error(`Wallet network state is not ${CONFIG.chainName}. Switch networks before retrying.`);
+  }
+
+  // Verify the provider's live chain when possible. A transient RPC read
+  // failure is not allowed to prevent the wallet from validating the request.
   try {
-    const receipt = await method.send(prepared);
-    if (!receipt || !receipt.transactionHash) throw new Error("The wallet did not return a transaction receipt.");
-    if (receipt.status === false || receipt.status === "0x0" || receipt.status === 0) {
-      throw new Error(`Transaction ${receipt.transactionHash} was mined but reverted.`);
+    const chainId = Number(await web3.eth.getChainId());
+    if (chainId !== CONFIG.chainId) {
+      throw new Error(`Wallet network changed to chain ${chainId}. Switch back to ${CONFIG.chainName} before retrying.`);
     }
+  } catch (error) {
+    if (!isTransientRpcError(error)) throw error;
+    console.warn("Wallet chain read failed temporarily; delegating final chain validation to the wallet.", error?.message || error);
+  }
+
+  let transactionHash = null;
+  let pending;
+  try {
+    // Intentionally omit gas, gasPrice, maxFeePerGas and
+    // maxPriorityFeePerGas. MetaMask estimates and prices the exact request.
+    pending = method.send({ ...tx, from });
+    if (pending && typeof pending.on === "function") {
+      pending.on("transactionHash", hash => { if (hash) transactionHash = hash; });
+      pending.on("receipt", receipt => {
+        if (receipt?.transactionHash) transactionHash = receipt.transactionHash;
+      });
+    }
+    const receipt = await pending;
+    transactionHash = receipt?.transactionHash || transactionHash;
+    if (!receipt || !transactionHash) {
+      throw attachTransactionDetails(new Error("The wallet did not return a transaction receipt or transaction hash."), transactionHash);
+    }
+    if (receipt.status === false || receipt.status === "0x0" || receipt.status === 0) {
+      throw attachTransactionDetails(new Error(`Transaction ${transactionHash} was mined but reverted.`), transactionHash);
+    }
+    if (!receipt.transactionHash) receipt.transactionHash = transactionHash;
     return receipt;
   } catch (error) {
+    const hash = transactionHash || error?.transactionHash || error?.receipt?.transactionHash || null;
     if (error?.code === 4001 || /user rejected|user denied|rejected the request/i.test(error?.message || "")) {
       const rejected = new Error("You rejected the transaction in your wallet.");
+      rejected.name = "TransactionRejectedError";
       rejected.code = error.code;
+      rejected.transactionHash = hash;
+      rejected.submitted = !!hash;
+      rejected.explorerUrl = hash ? `${CONFIG.explorer}/tx/${hash}` : null;
       throw rejected;
     }
-    const reason = error?.cause?.message || error?.data?.message || error?.reason || error?.message || "Unknown wallet error";
-    throw new Error(`Wallet transaction was not confirmed. ${reason}`);
+    if (error?.transactionHash && error?.explorerUrl) throw error;
+    throw attachTransactionDetails(error, hash);
   }
 }

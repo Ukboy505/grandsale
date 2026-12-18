@@ -73,11 +73,13 @@ function showTxResult(title,message,receipt){
   const outside=e=>{if(e.target===modal)finish()},escape=e=>{if(e.key==="Escape")finish()};confirm.addEventListener("click",finish);modal.addEventListener("click",outside);document.addEventListener("keydown",escape);
  });
 }
-async function showTxFailure(title,message){
+async function showTxFailure(title,errorOrMessage){
+ const error=errorOrMessage instanceof Error?errorOrMessage:null,message=error?.message||String(errorOrMessage||"Transaction was not confirmed."),hash=error?.transactionHash||error?.cause?.transactionHash||null;
  const modal=$("preview-modal"),heading=$("preview-title"),copy=$("preview-message"),rows=$("preview-details"),confirm=$("preview-confirm"),cancel=$("preview-cancel");
  if(modal.parentElement!==document.body)document.body.append(modal);
  heading.textContent=title;copy.textContent=message;rows.replaceChildren();
- const row=document.createElement("div"),key=document.createElement("span"),val=document.createElement("b");row.className="preview-detail";key.textContent="Status";val.textContent="Not confirmed · No successful transaction receipt";row.append(key,val);rows.append(row);
+ const row=document.createElement("div"),key=document.createElement("span"),val=document.createElement("b");row.className="preview-detail";key.textContent="Status";val.textContent=hash?"Submitted · Confirmation not yet verified":"Not submitted or not confirmed";row.append(key,val);rows.append(row);
+ if(hash){const txRow=document.createElement("div"),txKey=document.createElement("span"),txValue=document.createElement("b");txRow.className="preview-detail";txKey.textContent="Transaction hash";txValue.textContent=hash;rows.append(txRow);txRow.append(txKey,txValue);const link=document.createElement("a");link.className="preview-explorer-link";link.href=`${CONFIG.explorer}/tx/${hash}`;link.target="_blank";link.rel="noopener noreferrer";link.textContent="View submitted transaction on PolygonScan ↗";rows.append(link)}
  confirm.textContent="Close";confirm.classList.remove("button-primary","button-outline","button-danger");confirm.classList.add("button-success");cancel.classList.add("hidden");modal.classList.remove("hidden");modal.setAttribute("aria-hidden","false");
  await new Promise(resolve=>{const finish=()=>{modal.classList.add("hidden");modal.setAttribute("aria-hidden","true");cancel.classList.remove("hidden");confirm.removeEventListener("click",finish);modal.removeEventListener("click",outside);document.removeEventListener("keydown",escape);resolve()};const outside=e=>{if(e.target===modal)finish()};const escape=e=>{if(e.key==="Escape")finish()};confirm.addEventListener("click",finish);modal.addEventListener("click",outside);document.addEventListener("keydown",escape)});
 }
@@ -132,7 +134,7 @@ async function sendSaleTokens(){
   recordUserActivity({tx:receipt.transactionHash,title:"Sale tokens transferred",detail:`${fmt(amount)} ${saleSymbol} to ${short(to)}`},account);
   await showTxResult("Transfer confirmed",`${fmt(amount)} ${saleSymbol} was sent to ${short(to)}.`,receipt);
   $("send-amount").value="";await refreshSaleWalletBalance();await updatePaymentState(true);
- }catch(error){await showTxFailure("Transfer not completed",error.message||"The transfer could not be completed. No successful transaction receipt was received.");toast(error.message||"Token transfer failed.",true)}
+ }catch(error){await showTxFailure("Transfer not completed",error);toast(error.message||"Token transfer failed.",true)}
  finally{button.disabled=false;button.textContent=original}
 }
 async function refreshPaymentTokens(force=false,includeHistory=false){
@@ -384,7 +386,7 @@ async function buy(){
   await showTxResult("Purchase confirmed",`You paid ${fmt(amount)} ${token.symbol}. Estimated purchase plus reward: ${fmt(totalOut)} ${saleSymbol}. The on-chain receipt is authoritative.`,receipt);
   $("pay-amount").value="";$("receive-amount").value="";$("amount-slider").value=0;await refreshSale();await refreshSaleWalletBalance();await refreshPaymentTokens();await updatePaymentState(true);
   if(analytics||document.querySelector(".nav-link.active")?.dataset.view==="overview")refreshAnalytics().catch(error=>console.warn("Analytics refresh failed after purchase.",error));
- }catch(e){await showTxFailure("Purchase not completed",e.message||"The purchase could not be completed. No successful transaction receipt was received.");toast(e.message||"Purchase failed.",true)}finally{await updateEstimate(false);await updateAllowanceUI()}
+ }catch(e){await showTxFailure("Purchase not completed",e);toast(e.message||"Purchase failed.",true)}finally{await updateEstimate(false);await updateAllowanceUI()}
 }
 async function approveCurrent(){
  const button=$("approve-button");try{
@@ -405,7 +407,7 @@ async function approveCurrent(){
   recordUserActivity({tx:receipt.transactionHash,title:"Payment token approved",detail:`${unlimited?"Unlimited":fmt(amount)} ${token.symbol} allowance set for the sale`},account);
   await showTxResult("Approval confirmed",`${unlimited?"Unlimited":fmt(amount)} ${token.symbol} allowance is set for the sale contract.`,receipt);
   $("approval-amount").value="";await refreshPaymentTokens();await updatePaymentState(true);
- }catch(e){await showTxFailure("Approval not completed",e.message||"The approval could not be completed. No successful transaction receipt was received.");toast(e.message||"Approval failed.",true)}finally{button.disabled=false;button.textContent="Approve allowance"}
+ }catch(e){await showTxFailure("Approval not completed",e);toast(e.message||"Approval failed.",true)}finally{button.disabled=false;button.textContent="Approve allowance"}
 }
 function isEditableTarget(target){return !!target?.closest?.('input,textarea,select,[contenteditable="true"],[role="textbox"]')}
 function addressElementFromTarget(target){

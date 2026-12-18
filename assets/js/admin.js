@@ -84,7 +84,7 @@ export function bindAdmin(refresh,tokensGetter,allAssetsGetter=tokensGetter){
    await window.grandSaleShowResult("Owner transaction confirmed",`${labels[method]||method} was confirmed on-chain.`,receipt);
    if(after)await after();window.dispatchEvent(new Event("grand-sale-refresh"));
   }
-  catch(error){if(window.grandSaleShowFailure)await window.grandSaleShowFailure("Owner action not completed",error.message||"The owner action could not be completed. No successful transaction receipt was received.");window.dispatchEvent(new CustomEvent("grand-sale-toast",{detail:{message:error.message||"Transaction failed.",error:true}}))}
+  catch(error){if(window.grandSaleShowFailure)await window.grandSaleShowFailure("Owner action not completed",error);window.dispatchEvent(new CustomEvent("grand-sale-toast",{detail:{message:error.message||"Transaction failed.",error:true}}))}
   finally{button.disabled=false;button.textContent=original}
  });
  bind("pause-button","pause",()=>[]);bind("unpause-button","unpause",()=>[]);
