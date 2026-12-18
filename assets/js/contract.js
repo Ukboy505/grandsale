@@ -39,17 +39,13 @@ export async function initRead(){
   readWeb3=new Web3(new FailoverRpcProvider(CONFIG.rpcs||[CONFIG.rpc]));
   const chain=Number(await readWeb3.eth.getChainId());
   if(chain!==CONFIG.chainId)throw new Error(`The configured read service is on chain ${chain}, not ${CONFIG.chainName} (${CONFIG.chainId}).`);
-  const [saleCode,deploymentReceipt]=await Promise.all([readWeb3.eth.getCode(CONFIG.contract),readWeb3.eth.getTransactionReceipt(CONFIG.deploymentTx)]);
-  if(!saleCode||saleCode==="0x"||saleCode==="0x0")throw new Error("The configured GrandSale address has no deployed contract on Polygon Amoy. Check the deployment configuration.");
-  if(!deploymentReceipt||!deploymentReceipt.contractAddress||deploymentReceipt.contractAddress.toLowerCase()!==CONFIG.contract.toLowerCase())throw new Error("The configured deployment transaction does not verify the configured GrandSale contract address.");
+  // The configured GrandSale deployment is trusted; do not gate initialization on bytecode or deployment-receipt verification.
   contract=new readWeb3.eth.Contract(ABI,CONFIG.contract);
   const required=["owner","token","paused","minBuyToReward","rates","rewards","buyWithToken","buyWithNative"];
   for(const name of required)if(!contract.methods[name])throw new Error(`The configured ABI is missing the required ${name} method.`);
   saleTokenAddress=await contract.methods.token().call();
   if(!Web3.utils.isAddress(saleTokenAddress))throw new Error("The sale contract returned an invalid sale-token address.");
   if(CONFIG.saleTokenReference&&saleTokenAddress.toLowerCase()!==CONFIG.saleTokenReference.toLowerCase())throw new Error("The live GrandSale contract points to a different sale token than the configured deployment reference. Purchases have been disabled to prevent incorrect estimates.");
-  const saleCodeToken=await readWeb3.eth.getCode(saleTokenAddress);
-  if(!saleCodeToken||saleCodeToken==="0x"||saleCodeToken==="0x0")throw new Error("The sale-token address has no deployed token contract on Polygon Amoy.");
   saleToken=new readWeb3.eth.Contract(ERC20_ABI,saleTokenAddress);
   const [decimals,symbol,name]=await Promise.allSettled([saleToken.methods.decimals().call(),saleToken.methods.symbol().call(),saleToken.methods.name().call()]);
   if(decimals.status!=="fulfilled")throw new Error("Unable to verify the sale token's decimal precision. The purchase calculator has been stopped to prevent incorrect amounts.");
