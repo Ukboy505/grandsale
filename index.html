@@ -57,7 +57,12 @@
             <div class="amount-input"><input id="receive-amount" inputmode="decimal" placeholder="0.00" autocomplete="off"></div>
             <div class="estimate-box"><div><span>Estimated sale tokens</span><b id="estimated-output">— TEST</b></div><div class="estimate-arrow">↗</div></div><p id="reward-estimate" class="fine-print">Any configured reward is subject to the contract eligibility rules.</p>
             <div class="sale-balance-row"><span>TEST balance <span class="info-tip" tabindex="0" role="button" aria-label="Your current TEST token balance." data-tip="This is the TEST token balance held by your connected wallet on Polygon Amoy. It is separate from the tokens available in the sale contract.">?</span></span><b id="sale-wallet-balance">Connect wallet</b><button id="add-sale-token" type="button" class="button button-ghost button-small">Add to wallet</button></div>
-            <div id="allowance-row" class="allowance-row hidden"><span>Allow the sale to use this payment token <span class="info-tip" tabindex="0" role="button" aria-label="Token approval explanation." data-tip="For ERC-20 tokens such as TEST2, your wallet must approve the sale contract to spend the amount you enter. Native POL does not need approval.">?</span></span><button id="approve-button" class="button button-outline button-small">Approve</button></div>
+            <div id="allowance-row" class="approval-panel hidden">
+              <div class="approval-heading"><div><b>Reusable token approval</b><span class="info-tip" tabindex="0" role="button" aria-label="Token approval explanation." data-tip="ERC-20 approval is separate from your purchase amount. Set an allowance here for future purchases. Native POL never needs approval.">?</span><p id="approval-status" class="fine-print">Set how much of this payment token the sale contract may spend.</p></div></div>
+              <label class="approval-label" for="approval-amount">Approval amount <span id="approval-symbol"></span></label>
+              <div class="amount-input approval-input"><input id="approval-amount" inputmode="decimal" autocomplete="off" placeholder="Enter approval amount"><button id="approval-max" type="button" aria-label="Set maximum token allowance">MAX</button></div>
+              <button id="approve-button" class="button button-outline button-small approval-submit" type="button">Approve allowance</button>
+            </div>
             <button id="buy-button" class="button button-primary button-wide" disabled>Enter an amount</button>
             <p class="fine-print">Your final purchase amount will be shown in your wallet before you confirm. Network fees apply.</p>
           </div>
