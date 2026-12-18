@@ -125,9 +125,9 @@ async function inspectToken(address){
     catch{const legacy=await contract.methods.paymentTokens(address).call();accepted=!!(legacy.isAccepted??legacy[0]);acceptedKnown=true;rate=legacy.rate??legacy[1]??"0";reward=legacy.reward??legacy[2]??"0";totalRaised=legacy.totalRaised??legacy[3]??"0";}
   }catch(error){return {...candidate,address,acceptedKnown:false,metadataError:error.message,metaFailures:["payment settings"]}}
   if(native)return {...candidate,address,decimals:null,symbol:"POL",name:"Native POL sentinel (internal only)",accepted,acceptedKnown,rate,reward,totalRaised,metaFailures:["native decimals are protocol-defined; use the configured chain native precision"],stateFailures,internalOnly:true};
+  if(address.toLowerCase()===CONFIG.nativeSystemToken.toLowerCase())return {...candidate,address,decimals:CONFIG.nativeDecimals,symbol:"POL",name:"Native POL",accepted,acceptedKnown,rate,reward,totalRaised,metaFailures:[],stateFailures,native:true};
   try{
-    const polygonNativeSystemToken=address.toLowerCase()==="0x0000000000000000000000000000000000001010";
-    if(!polygonNativeSystemToken){const code=await readWeb3.eth.getCode(address);if(!code||code==="0x"||code==="0x0")return {...candidate,address,accepted,acceptedKnown,metadataError:"No deployed token contract exists at this address on Polygon Amoy.",metaFailures:["token contract"]};}
+    const code=await readWeb3.eth.getCode(address);if(!code||code==="0x"||code==="0x0")return {...candidate,address,accepted,acceptedKnown,metadataError:"No deployed token contract exists at this address on Polygon Amoy.",metaFailures:["token contract"]};
     const t=tokenContract(address),meta=await Promise.allSettled([getTokenDecimals(address,readWeb3),t.methods.symbol().call(),t.methods.name().call()]);
     const metaFailures=[];let decimals=null,symbol=null,name=null;
     if(meta[0].status==="fulfilled")decimals=meta[0].value;else metaFailures.push("decimals");

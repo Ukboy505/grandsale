@@ -8,7 +8,7 @@ export async function adminCall(method,...args){
  const currentOwner=await contract.methods.owner().call();
  if(currentOwner.toLowerCase()!==wallet.account.toLowerCase()){wallet.isOwner=false;window.dispatchEvent(new Event("grand-sale-owner-invalidated"));throw new Error("This wallet is no longer the sale owner. Owner access has been closed.")}
  wallet.isOwner=true;
- return sendWalletTransaction(writeContract(wallet.web3).methods[method](...args),{from:wallet.account,web3:wallet.web3});
+ return sendWalletTransaction(writeContract(wallet.web3).methods[method](...args),{from:wallet.account,web3:wallet.web3,expectedChainId:wallet.chainId});
 }
 function option(value,label){const o=document.createElement("option");o.value=value;o.textContent=label;return o}
 function byAddress(items,address){return items.find(x=>x.address.toLowerCase()===String(address||"").toLowerCase())}
@@ -48,7 +48,7 @@ function updateRewardHint(tokens){
 async function populateWithdraw(tokens,knownAssets){
  const select=document.getElementById("withdraw-token"),prior=select.value;
  select.replaceChildren(option("","Select asset to withdraw"));
- const assets=[{address:CONFIG.native,symbol:"POL",name:"Native POL balance",decimals:CONFIG.nativeDecimals,native:true},...knownAssets.filter(t=>!t.internalOnly),{address:saleTokenAddress,symbol:saleSymbol,name:"Sale token",decimals:saleDecimals}];
+ const assets=[{address:CONFIG.native,symbol:"POL",name:"Native POL balance",decimals:CONFIG.nativeDecimals,native:true},...knownAssets.filter(t=>!t.internalOnly&&t.address.toLowerCase()!==CONFIG.nativeSystemToken.toLowerCase()),{address:saleTokenAddress,symbol:saleSymbol,name:"Sale token",decimals:saleDecimals}];
  const unique=[...new Map(assets.map(a=>[a.address.toLowerCase(),a])).values()];
  const balances=await settledInBatches(unique,4,async asset=>{
   const raw=asset.native?await readWeb3.eth.getBalance(CONFIG.contract):await tokenContract(asset.address).methods.balanceOf(CONFIG.contract).call();
@@ -88,7 +88,7 @@ export function bindAdmin(refresh,tokensGetter,allAssetsGetter=tokensGetter){
   finally{button.disabled=false;button.textContent=original}
  });
  bind("pause-button","pause",()=>[]);bind("unpause-button","unpause",()=>[]);
- bind("add-payment","addPaymentToken",async()=>{const address=document.getElementById("new-payment").value.trim();if(!Web3.utils.isAddress(address)||address.toLowerCase()===CONFIG.native.toLowerCase()||address.toLowerCase()===saleTokenAddress.toLowerCase())throw new Error("Enter a valid payment-token contract address.");const code=await readWeb3.eth.getCode(address);if(!code||code==="0x"||code==="0x0")throw new Error("No token contract was found at that address on Polygon Amoy.");await getTokenDecimals(address,readWeb3,{force:true});return [address]},async()=>{
+ bind("add-payment","addPaymentToken",async()=>{const address=document.getElementById("new-payment").value.trim();if(!Web3.utils.isAddress(address)||address.toLowerCase()===CONFIG.native.toLowerCase()||address.toLowerCase()===saleTokenAddress.toLowerCase())throw new Error("Enter a valid payment-token address.");const nativePol=address.toLowerCase()===CONFIG.nativeSystemToken.toLowerCase();if(!nativePol){const code=await readWeb3.eth.getCode(address);if(!code||code==="0x"||code==="0x0")throw new Error("No token contract was found at that address on Polygon Amoy.");await getTokenDecimals(address,readWeb3,{force:true});}return [address]},async()=>{
   const address=document.getElementById("new-payment").value.trim();try{const saved=JSON.parse(localStorage.getItem("grandsale.paymentTokens")||"[]");if(!Array.isArray(saved))throw new Error("Invalid saved token list");if(!saved.some(x=>String(x).toLowerCase()===address.toLowerCase()))saved.push(address);localStorage.setItem("grandsale.paymentTokens",JSON.stringify(saved))}catch{}
  });
  bind("remove-payment","removePaymentToken",()=>{const address=document.getElementById("remove-payment-token").value;if(!address)throw new Error("Select a payment token to remove.");return [address]});
@@ -101,7 +101,7 @@ export function bindAdmin(refresh,tokensGetter,allAssetsGetter=tokensGetter){
  bind("withdraw-button","withdraw",async()=>{
   const address=document.getElementById("withdraw-token").value,value=document.getElementById("withdraw-amount").value;
   if(!address)throw new Error("Select an asset.");
-  const asset=address.toLowerCase()===saleTokenAddress.toLowerCase()?{decimals:saleDecimals}:allAssetsGetter().find(t=>t.address.toLowerCase()===address.toLowerCase());
+  const asset=address.toLowerCase()===CONFIG.native.toLowerCase()?{decimals:CONFIG.nativeDecimals,native:true}:address.toLowerCase()===saleTokenAddress.toLowerCase()?{decimals:saleDecimals}:allAssetsGetter().find(t=>t.address.toLowerCase()===address.toLowerCase());
   if(!asset)throw new Error("Token metadata unavailable.");
   const native=address.toLowerCase()===CONFIG.native.toLowerCase();
   const decimals=native?CONFIG.nativeDecimals:address.toLowerCase()===saleTokenAddress.toLowerCase()?saleDecimals:await getTokenDecimals(address,readWeb3,{force:true});

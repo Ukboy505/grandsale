@@ -1,4 +1,4 @@
-import {CONFIG} from "./config.js";
+import {CONFIG,isNativePaymentAddress} from "./config.js";
 import {tokenContract,contract,readWeb3} from "./contract.js";
 import {sendWalletTransaction} from "./transactions.js";
 export const wallet={web3:null,account:null,chainId:null,isOwner:false};
@@ -64,24 +64,25 @@ export async function paymentBalance(token){
  if(!wallet.account)throw new Error("Connect your wallet to view balances.");
  if(wallet.chainId!==CONFIG.chainId)throw new Error(`Switch your wallet to ${CONFIG.chainName} to view this balance.`);
  if(!readWeb3)throw new Error("The Polygon Amoy balance service is not ready.");
- if(token.address.toLowerCase()===CONFIG.native.toLowerCase())return readWeb3.eth.getBalance(wallet.account);
+ if(isNativePaymentAddress(token.address))return readWeb3.eth.getBalance(wallet.account);
  return tokenContract(token.address,readWeb3).methods.balanceOf(wallet.account).call();
 }
 export async function allowance(token){
- if(token.address.toLowerCase()===CONFIG.native.toLowerCase())return null;
+ if(isNativePaymentAddress(token.address))return null;
  if(!wallet.account||wallet.chainId!==CONFIG.chainId)throw new Error("Connect to Polygon Amoy to check token approval.");
  return tokenContract(token.address,readWeb3).methods.allowance(wallet.account,CONFIG.contract).call();
 }
 export async function approve(token,amount){
+ if(isNativePaymentAddress(token.address))throw new Error("Native POL does not require ERC-20 approval.");
  if(!wallet.account||wallet.chainId!==CONFIG.chainId||!wallet.web3)throw new Error("Connect your wallet to Polygon Amoy before approving tokens.");
  const instance=tokenContract(token.address,wallet.web3),method=instance.methods.approve(CONFIG.contract,amount.toString());
- try{return await sendWalletTransaction(method,{from:wallet.account,web3:wallet.web3})}
+ try{return await sendWalletTransaction(method,{from:wallet.account,web3:wallet.web3,expectedChainId:wallet.chainId})}
  catch(error){
   const message=String(error?.message||"");
   if(!/non.?zero.{0,30}allowance|allowance.{0,30}non.?zero|zero first|must reset/i.test(message))throw error;
   const current=BigInt(await instance.methods.allowance(wallet.account,CONFIG.contract).call());
   if(current===0n)throw error;
-  await sendWalletTransaction(instance.methods.approve(CONFIG.contract,"0"),{from:wallet.account,web3:wallet.web3});
-  return sendWalletTransaction(method,{from:wallet.account,web3:wallet.web3});
+  await sendWalletTransaction(instance.methods.approve(CONFIG.contract,"0"),{from:wallet.account,web3:wallet.web3,expectedChainId:wallet.chainId});
+  return sendWalletTransaction(method,{from:wallet.account,web3:wallet.web3,expectedChainId:wallet.chainId});
  }
 }
