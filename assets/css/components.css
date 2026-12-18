@@ -43,3 +43,10 @@
 /* Subtle RPC health hint: only appears after repeated unsuccessful reads. */
 .fetch-warning-dot{display:inline-block;width:5px;height:5px;margin-inline-start:6px;vertical-align:middle;border-radius:50%;background:#e58a8a;opacity:.78;box-shadow:0 0 0 2px rgba(229,138,138,.08)}
 .activity-time{display:inline-block;margin-top:3px;color:var(--muted,#82958e);font-size:.72rem;font-weight:500}
+
+/* Viewport-safe mobile feedback, help tips and modal surfaces. */
+.info-tip::after{position:fixed;left:var(--tip-left,12px);top:var(--tip-top,12px);bottom:auto;width:min(260px,calc(100vw - 24px));max-width:calc(100vw - 24px);white-space:normal;overflow-wrap:anywhere;z-index:100001;transform:translateY(4px)}
+.info-tip.tip-open::after{transform:translateY(0)}
+.toast-region{right:max(12px,env(safe-area-inset-right));bottom:calc(76px + env(safe-area-inset-bottom));width:min(360px,calc(100vw - 24px));max-width:calc(100vw - 24px);z-index:100002;pointer-events:none}
+.toast{width:100%;max-width:100%;min-width:0;overflow-wrap:anywhere;word-break:break-word;white-space:normal;max-height:38dvh;overflow:auto}
+@media(max-width:700px){.toast-region{right:12px;bottom:calc(76px + env(safe-area-inset-bottom));width:calc(100vw - 24px)}.info-tip::after{font-size:11px;line-height:1.45}.preview-backdrop{padding:12px max(12px,env(safe-area-inset-right)) calc(76px + env(safe-area-inset-bottom)) max(12px,env(safe-area-inset-left))}.preview-modal-panel{width:100%;max-width:490px;max-height:calc(100dvh - 104px - env(safe-area-inset-bottom));min-width:0}.preview-detail{min-width:0}.preview-detail span,.preview-detail b{min-width:0;overflow-wrap:anywhere;word-break:break-word}}
