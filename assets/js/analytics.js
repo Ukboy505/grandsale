@@ -22,6 +22,7 @@ async function blockTimestamp(blockNumber){
 }
 async function mapLimit(items,limit,worker){const output=new Array(items.length);let cursor=0;const runners=Array.from({length:Math.min(limit,items.length)},async()=>{while(true){const i=cursor++;if(i>=items.length)return;output[i]=await worker(items[i],i)}});await Promise.all(runners);return output}
 export async function loadAnalytics(force=false){
+ if(!readWeb3?.eth)throw new Error("The Polygon Amoy read provider is not ready; analytics cannot be loaded yet.");
  if(analyticsPromise)return analyticsPromise;
  analyticsPromise=(async()=>{
   const start=await getDeploymentBlock(),latest=Number(await readWeb3.eth.getBlockNumber());
