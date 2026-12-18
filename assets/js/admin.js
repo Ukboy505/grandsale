@@ -16,7 +16,7 @@ async function settledInBatches(items,size,worker){const results=[];for(let i=0;
 export async function populateAdmin(tokens,knownAssets=tokens){
  const list=document.getElementById("admin-payment-list");list.replaceChildren();
  if(!tokens.length){const empty=document.createElement("div");empty.className="empty-state";empty.textContent="No accepted payment tokens found.";list.append(empty)}
- for(const token of tokens){const row=document.createElement("div"),name=document.createElement("span"),address=document.createElement("code");row.className="admin-item";name.textContent=`${token.symbol} · ${token.name}`;address.textContent=token.address;row.append(name,address);list.append(row)}
+ for(const token of tokens){const row=document.createElement("div"),name=document.createElement("span"),address=document.createElement("code");row.className="admin-item";name.textContent=`${token.symbol} · ${token.name}`;address.textContent=token.address;address.dataset.copyAddress=token.address;address.title="Double-click or press and hold for 2 seconds to copy";row.append(name,address);list.append(row)}
  const selects={"rate-token":tokens,"reward-token":tokens,"remove-payment-token":tokens};
  for(const [id,items] of Object.entries(selects)){
   const select=document.getElementById(id),prior=select.value;select.replaceChildren(option("","Select payment token"));
@@ -70,7 +70,17 @@ export function bindAdmin(refresh,tokensGetter,allAssetsGetter=tokensGetter){
    const methodCall=writeContract(wallet.web3).methods[method](...values);
    const feeEstimate=await estimateWalletTransaction(methodCall,{from:wallet.account,web3:wallet.web3});
    const feeLabel=feeEstimate.feeWei?`Up to ${Number(toUnits(feeEstimate.feeWei,18)).toLocaleString(undefined,{maximumSignificantDigits:3})} POL (estimate)`:"Wallet will calculate the network fee";
-   const accepted=await window.grandSalePreview({title:`Review: ${labels[method]||method}`,message:"Review this owner action. The wallet will show the final transaction request and network fee before signing.",details:[["Action",labels[method]||method],["Contract",CONFIG.contract],["Arguments",values.map(value=>String(value)).join(" · ")||"None"],["Estimated network fee",feeLabel],["Network",`${CONFIG.chainName} · ${CONFIG.chainId}`]],confirmLabel:"Continue to wallet"});
+   const descriptions={pause:"Temporarily stop token purchases. Existing balances and owner controls remain available.",unpause:"Resume token purchases for users.",addPaymentToken:"Register this ERC-20 token as an accepted payment method. The token must be deployed on Polygon Amoy.",removePaymentToken:"Remove this token from the sale's accepted payment methods. This does not transfer or burn tokens.",setRate:"Change how many sale tokens users receive for each unit of this payment token.",removeRate:"Remove the configured exchange rate for this payment token.",setMinBuyToReward:"Set the minimum sale-token purchase amount required for reward eligibility.",removeMinBuyToReward:"Disable the minimum-purchase threshold used for reward eligibility.",setReward:"Set the reward percentage granted for eligible purchases made with this payment token.",removeReward:"Remove the reward percentage for this payment token.",withdraw:"Transfer the selected asset from the sale contract treasury to the owner wallet."};
+   const addressValue=values.find(value=>typeof value==="string"&&/^0x[a-fA-F0-9]{40}$/.test(value));
+   const detailRows=[["Action",labels[method]||method]];
+   if(addressValue)detailRows.push(["Payment token / asset",addressValue]);
+   if(method==="setRate")detailRows.push(["New rate (raw contract units)",String(values[1])]);
+   if(method==="setReward")detailRows.push(["Reward percentage",`${values[1]}%`]);
+   if(method==="setMinBuyToReward")detailRows.push(["Minimum purchase (raw sale-token units)",String(values[0])]);
+   if(method==="withdraw")detailRows.push(["Withdrawal amount (raw units)",String(values[1])]);
+   if(method==="addPaymentToken")detailRows.push(["Registration", "Token contract verified on Polygon Amoy"]);
+   detailRows.push(["Sale contract",CONFIG.contract],["Estimated network fee",feeLabel],["Network",`${CONFIG.chainName} · ${CONFIG.chainId}`]);
+   const accepted=await window.grandSalePreview({title:`Review: ${labels[method]||method}`,message:descriptions[method]||"Review this owner action. The wallet will show the final transaction request and network fee before signing.",details:detailRows,confirmLabel:"Continue to wallet"});
    if(!accepted)return;
    const receipt=await adminCall(method,...values);
    await window.grandSaleShowResult("Owner transaction confirmed",`${labels[method]||method} was confirmed on-chain.`,receipt);

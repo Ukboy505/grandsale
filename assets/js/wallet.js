@@ -21,12 +21,17 @@ export async function changeWallet(){
  const accounts=await window.ethereum.request({method:"eth_accounts"});if(!accounts?.length)throw new Error("No wallet account was selected. Choose an account in your wallet and retry.");
  wallet.account=accounts[0];wallet.chainId=Number(await window.ethereum.request({method:"eth_chainId"}));wallet.web3=new Web3(window.ethereum);wallet.isOwner=false;return wallet.account;
 }
+export async function addSaleNetwork(){
+ if(!window.ethereum)throw new Error("Install or enable a compatible wallet before adding Polygon Amoy.");
+ await window.ethereum.request({method:"wallet_addEthereumChain",params:[{chainId:CONFIG.chainHex,chainName:CONFIG.chainName,nativeCurrency:{name:"POL",symbol:"POL",decimals:18},rpcUrls:CONFIG.rpcs||[CONFIG.rpc],blockExplorerUrls:[CONFIG.explorer]}]});
+ return true;
+}
 export async function switchToSaleNetwork(){
  if(!window.ethereum)throw new Error("Connect a compatible wallet first.");
  try{await window.ethereum.request({method:"wallet_switchEthereumChain",params:[{chainId:CONFIG.chainHex}]})}
  catch(error){
   if(error.code!==4902)throw error;
-  await window.ethereum.request({method:"wallet_addEthereumChain",params:[{chainId:CONFIG.chainHex,chainName:CONFIG.chainName,nativeCurrency:{name:"POL",symbol:"POL",decimals:18},rpcUrls:CONFIG.rpcs||[CONFIG.rpc],blockExplorerUrls:[CONFIG.explorer]}]});
+  await addSaleNetwork();
   // Adding a chain does not guarantee that the wallet switched to it.
   await window.ethereum.request({method:"wallet_switchEthereumChain",params:[{chainId:CONFIG.chainHex}]});
  }

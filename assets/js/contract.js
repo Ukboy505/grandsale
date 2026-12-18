@@ -1,5 +1,5 @@
 import {CONFIG,ABI,ERC20_ABI} from "./config.js";
-export let readWeb3, contract, saleToken, saleTokenAddress, saleDecimals=18, saleSymbol="TEST";
+export let readWeb3, contract, saleToken, saleTokenAddress, saleDecimals=18, saleSymbol="TEST", saleName="Sale token";
 let discoveredTokenAddresses=null,discoveredTokenAt=0,tokenRowsCache=null,tokenRowsAt=0,discoveryPromise=null;
 
 // Web3.js 1.x callback provider with bounded RPC failover.
@@ -51,13 +51,23 @@ export async function initRead(){
   const saleCodeToken=await readWeb3.eth.getCode(saleTokenAddress);
   if(!saleCodeToken||saleCodeToken==="0x"||saleCodeToken==="0x0")throw new Error("The sale-token address has no deployed token contract on Polygon Amoy.");
   saleToken=new readWeb3.eth.Contract(ERC20_ABI,saleTokenAddress);
-  const [decimals,symbol]=await Promise.allSettled([saleToken.methods.decimals().call(),saleToken.methods.symbol().call()]);
+  const [decimals,symbol,name]=await Promise.allSettled([saleToken.methods.decimals().call(),saleToken.methods.symbol().call(),saleToken.methods.name().call()]);
   if(decimals.status!=="fulfilled")throw new Error("Unable to verify the sale token's decimal precision. The purchase calculator has been stopped to prevent incorrect amounts.");
   const verifiedDecimals=Number(decimals.value);
   if(!Number.isInteger(verifiedDecimals)||verifiedDecimals<0||verifiedDecimals>36)throw new Error("The sale token returned an invalid decimal precision.");
   saleDecimals=verifiedDecimals;
   if(symbol.status==="fulfilled"&&symbol.value)saleSymbol=String(symbol.value);
+  if(name.status==="fulfilled"&&name.value)saleName=String(name.value);
   return {contract,saleToken};
+}
+export async function refreshSaleTokenMetadata(){
+ if(!saleToken)throw new Error("The sale-token contract is not initialized.");
+ const [name,symbol,decimals]=await Promise.allSettled([saleToken.methods.name().call(),saleToken.methods.symbol().call(),saleToken.methods.decimals().call()]);
+ if(name.status==="fulfilled"&&String(name.value).trim())saleName=String(name.value);
+ if(symbol.status==="fulfilled"&&String(symbol.value).trim())saleSymbol=String(symbol.value);
+ if(decimals.status==="fulfilled"){const value=Number(decimals.value);if(Number.isInteger(value)&&value>=0&&value<=36)saleDecimals=value;}
+ if(name.status!=="fulfilled"||symbol.status!=="fulfilled"||decimals.status!=="fulfilled")throw new Error("One or more sale-token metadata fields could not be refreshed.");
+ return {name:saleName,symbol:saleSymbol,decimals:saleDecimals};
 }
 export function tokenContract(address,web3=readWeb3){if(!web3)throw new Error("The network connection is not ready.");return new web3.eth.Contract(ERC20_ABI,address)}
 export function writeContract(web3){if(!web3)throw new Error("Connect a wallet before submitting a transaction.");return new web3.eth.Contract(ABI,CONFIG.contract)}
@@ -102,30 +112,22 @@ async function discoverTokenAddresses(force=false,includeHistory=true){
 async function mapLimit(items,limit,worker){const output=new Array(items.length);let cursor=0;await Promise.all(Array.from({length:Math.min(limit,items.length)},async()=>{while(true){const i=cursor++;if(i>=items.length)return;output[i]=await worker(items[i],i)}}));return output}
 async function inspectToken(address){
   const candidate=CONFIG.candidates.find(x=>x.address.toLowerCase()===address.toLowerCase())||{address,symbol:"TOKEN",name:"Payment token",decimals:null};
+  const native=address.toLowerCase()===CONFIG.native.toLowerCase();
+  let accepted=false,acceptedKnown=false,rate=null,reward=null,totalRaised=null,stateFailures=[];
   try{
-    let accepted=false,acceptedKnown=false,rate="0",reward="0",totalRaised="0";
-    try{
-      accepted=!!(await contract.methods.isPaymentToken(address).call());acceptedKnown=true;
-      if(accepted)[rate,reward]=await Promise.all([contract.methods.rates(address).call(),contract.methods.rewards(address).call()]);
-    }catch{
-      const legacy=await contract.methods.paymentTokens(address).call();
-      accepted=!!(legacy.isAccepted??legacy[0]);acceptedKnown=true;rate=legacy.rate??legacy[1]??"0";reward=legacy.reward??legacy[2]??"0";totalRaised=legacy.totalRaised??legacy[3]??"0";
-    }
-    const native=address.toLowerCase()===CONFIG.native.toLowerCase();
-    let decimals=native?18:(Number.isInteger(candidate.decimals)?candidate.decimals:null);
-    let symbol=candidate.symbol||"TOKEN",name=candidate.name||"Payment token";
-    if(!native){
-      const code=await readWeb3.eth.getCode(address);
-      if(!code||code==="0x"||code==="0x0")throw new Error("No deployed token contract exists at this address on Polygon Amoy.");
-      const t=tokenContract(address);
-      const meta=await Promise.allSettled([t.methods.decimals().call(),t.methods.symbol().call(),t.methods.name().call()]);
-      if(meta[0].status==="fulfilled")decimals=Number(meta[0].value);
-      if(meta[1].status==="fulfilled"&&meta[1].value)symbol=String(meta[1].value);
-      if(meta[2].status==="fulfilled"&&meta[2].value)name=String(meta[2].value);
-    }
-    if(!Number.isInteger(decimals)||decimals<0||decimals>36)throw new Error("Token decimals could not be verified.");
-    return {...candidate,address,decimals,symbol,name,rate,reward,totalRaised,accepted};
-  }catch(error){return {...candidate,address,accepted,acceptedKnown,metadataError:error.message}}
+    try{accepted=!!(await contract.methods.isPaymentToken(address).call());acceptedKnown=true;if(accepted){const [r,w]=await Promise.allSettled([contract.methods.rates(address).call(),contract.methods.rewards(address).call()]);if(r.status==="fulfilled")rate=r.value;else stateFailures.push("rate");if(w.status==="fulfilled")reward=w.value;else stateFailures.push("reward");}}
+    catch{const legacy=await contract.methods.paymentTokens(address).call();accepted=!!(legacy.isAccepted??legacy[0]);acceptedKnown=true;rate=legacy.rate??legacy[1]??"0";reward=legacy.reward??legacy[2]??"0";totalRaised=legacy.totalRaised??legacy[3]??"0";}
+  }catch(error){return {...candidate,address,acceptedKnown:false,metadataError:error.message,metaFailures:["payment settings"]}}
+  if(native)return {...candidate,address,decimals:18,symbol:"POL",name:"Polygon native token",accepted,acceptedKnown,rate,reward,totalRaised,metaFailures:[],stateFailures};
+  try{
+    const code=await readWeb3.eth.getCode(address);if(!code||code==="0x"||code==="0x0")return {...candidate,address,accepted,acceptedKnown,metadataError:"No deployed token contract exists at this address on Polygon Amoy.",metaFailures:["token contract"]};
+    const t=tokenContract(address),meta=await Promise.allSettled([t.methods.decimals().call(),t.methods.symbol().call(),t.methods.name().call()]);
+    const metaFailures=[];let decimals=null,symbol=null,name=null;
+    if(meta[0].status==="fulfilled"){const n=Number(meta[0].value);if(Number.isInteger(n)&&n>=0&&n<=36)decimals=n;else metaFailures.push("decimals")}else metaFailures.push("decimals");
+    if(meta[1].status==="fulfilled"&&String(meta[1].value).trim())symbol=String(meta[1].value);else metaFailures.push("symbol");
+    if(meta[2].status==="fulfilled"&&String(meta[2].value).trim())name=String(meta[2].value);else metaFailures.push("name");
+    return {...candidate,address,decimals,symbol,name,accepted,acceptedKnown,rate,reward,totalRaised,metaFailures,stateFailures,metadataError:metaFailures.length?`Unable to refresh ${metaFailures.join(", ")}.`:null};
+  }catch(error){return {...candidate,address,accepted,acceptedKnown,rate:rate??"0",reward:reward??"0",totalRaised:totalRaised??"0",metadataError:error.message,metaFailures:["token metadata"]}}
 }
 export async function getKnownPaymentAssets(force=false,includeHistory=true){
   const addresses=await discoverTokenAddresses(force,includeHistory);

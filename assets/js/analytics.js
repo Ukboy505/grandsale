@@ -70,7 +70,7 @@ export async function loadAnalytics(force=false){
   for(const item of allEvents){
    const amount=BigInt(item.amount),day=new Date(timestampMap.get(item.blockNumber)*1000).toISOString().slice(0,10);
    distributed+=amount;if(item.kind==="reward")rewardTotal+=amount;
-   buyers.set(item.buyer,(buyers.get(item.buyer)||0n)+amount);daily.set(day,(daily.get(day)||0n)+amount);item.day=day;
+   buyers.set(item.buyer,(buyers.get(item.buyer)||0n)+amount);daily.set(day,(daily.get(day)||0n)+amount);item.day=day;item.timestamp=timestampMap.get(item.blockNumber);
   }
   const current=await inventory();
   return {purchaseCount:purchases.length,rewardCount:rewards.length,rewardTotal:rewardTotal.toString(),sold:distributed.toString(),buyers:[...buyers].sort((a,b)=>a[1]>b[1]?-1:a[1]<b[1]?1:0).slice(0,10),daily:[...daily].sort((a,b)=>a[0].localeCompare(b[0])),inventory:current,parsed:allEvents};
