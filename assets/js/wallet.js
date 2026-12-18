@@ -23,7 +23,7 @@ export async function changeWallet(){
 }
 export async function addSaleNetwork(){
  if(!window.ethereum)throw new Error("Install or enable a compatible wallet before adding Polygon Amoy.");
- await window.ethereum.request({method:"wallet_addEthereumChain",params:[{chainId:CONFIG.chainHex,chainName:CONFIG.chainName,nativeCurrency:{name:"POL",symbol:"POL",decimals:18},rpcUrls:CONFIG.rpcs||[CONFIG.rpc],blockExplorerUrls:[CONFIG.explorer]}]});
+ await window.ethereum.request({method:"wallet_addEthereumChain",params:[{chainId:CONFIG.chainHex,chainName:CONFIG.chainName,nativeCurrency:{name:"POL",symbol:"POL",decimals:CONFIG.nativeDecimals},rpcUrls:CONFIG.rpcs||[CONFIG.rpc],blockExplorerUrls:[CONFIG.explorer]}]});
  return true;
 }
 export async function switchToSaleNetwork(){

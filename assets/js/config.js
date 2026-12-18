@@ -1,5 +1,5 @@
 export const CONFIG = Object.freeze({
-  chainId: 80002, chainHex: "0x13882", chainName: "Polygon Amoy",
+  chainId: 80002, chainHex: "0x13882", chainName: "Polygon Amoy", nativeDecimals:18,
   // Polygon deprecated its old public Amoy RPC on 17 July 2026.
   rpc: "https://polygon-amoy.drpc.org",
   rpcs: [
@@ -15,7 +15,7 @@ export const CONFIG = Object.freeze({
   saleTokenReference: "0x9a15aca3b949b057ff7c99df82675a4e3f4b553d",
   native: "0x0000000000000000000000000000000000000000",
   candidates: [
-    {address:"0x0000000000000000000000000000000000000000",symbol:"POL",name:"Polygon native token",decimals:18},
+    {address:"0x0000000000000000000000000000000000001010",symbol:"POL",name:"Polygon Ecosystem Token",decimals:null},
     {address:"0x108a44bd8dcffd4e22024715b8b5e03943a6380b",symbol:"TEST2",name:"TEST2 payment token",decimals:null},
     {address:"0x4e52bca64a88ac1f13b65b923216649c678cb405",symbol:"TEST3",name:"TEST3 payment token",decimals:null},
     {address:"0x12ef3cc11847c308baaf7cb19b9a69d25e496dae",symbol:"NEWTEST",name:"NEWTEST payment token",decimals:null}

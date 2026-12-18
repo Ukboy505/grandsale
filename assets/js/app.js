@@ -7,7 +7,7 @@ import {syncOnChainActivity} from "./event-tracker.js";
 import {renderSalesChart} from "./charts.js";
 import {renderActivity,short,collapseTransactionEvents} from "./activity.js";
 import {populateAdmin,bindAdmin} from "./admin.js";
-import {sendWalletTransaction,estimateWalletTransaction} from "./transactions.js";
+import {sendWalletTransaction} from "./transactions.js";
 let tokens=[],knownAssets=[],selected=null,analytics=null,refreshTimer=null,ownerCheckSeq=0,readReady=false,refreshing=false,refreshQueued=false,salePaused=true,saleInventoryRaw=0n,minRewardRaw=0n,balanceRefreshSeq=0,lastAdminRefresh=0,walletEventVersion=0,chartLoadPromise=null,web3LoadPromise=null,estimateSeq=0;
 const balances=new Map(),tokenReadFailures=new Map(),readFailureCounts=new Map();
 const trackedTokenAddresses=()=>[saleTokenAddress,...knownAssets.map(x=>x.address)].filter(a=>a&&a.toLowerCase()!==CONFIG.native.toLowerCase());
@@ -73,8 +73,17 @@ function showTxResult(title,message,receipt){
   const outside=e=>{if(e.target===modal)finish()},escape=e=>{if(e.key==="Escape")finish()};confirm.addEventListener("click",finish);modal.addEventListener("click",outside);document.addEventListener("keydown",escape);
  });
 }
+async function showTxFailure(title,message){
+ const modal=$("preview-modal"),heading=$("preview-title"),copy=$("preview-message"),rows=$("preview-details"),confirm=$("preview-confirm"),cancel=$("preview-cancel");
+ if(modal.parentElement!==document.body)document.body.append(modal);
+ heading.textContent=title;copy.textContent=message;rows.replaceChildren();
+ const row=document.createElement("div"),key=document.createElement("span"),val=document.createElement("b");row.className="preview-detail";key.textContent="Status";val.textContent="Not confirmed · No successful transaction receipt";row.append(key,val);rows.append(row);
+ confirm.textContent="Close";confirm.classList.remove("button-primary","button-outline","button-danger");confirm.classList.add("button-success");cancel.classList.add("hidden");modal.classList.remove("hidden");modal.setAttribute("aria-hidden","false");
+ await new Promise(resolve=>{const finish=()=>{modal.classList.add("hidden");modal.setAttribute("aria-hidden","true");cancel.classList.remove("hidden");confirm.removeEventListener("click",finish);modal.removeEventListener("click",outside);document.removeEventListener("keydown",escape);resolve()};const outside=e=>{if(e.target===modal)finish()};const escape=e=>{if(e.key==="Escape")finish()};confirm.addEventListener("click",finish);modal.addEventListener("click",outside);document.addEventListener("keydown",escape)});
+}
 window.grandSalePreview=previewModal;
 window.grandSaleShowResult=showTxResult;
+window.grandSaleShowFailure=showTxFailure;
 function networkUI(){const label=chainLabel(wallet.chainId);$("connected-chain").textContent=wallet.account?label:"Polygon Amoy";$("connected-chain-id").textContent=`Chain ID ${wallet.account?wallet.chainId:CONFIG.chainId}`;$("connected-chain").title=wallet.account?`Connected network · Chain ID ${wallet.chainId}`:"Sale network · Polygon Amoy · Chain ID 80002";$("sidebar-network").textContent=wallet.account?label:"Polygon Amoy";$("chain-chip").classList.toggle("unsupported",!!wallet.account&&wallet.chainId!==CONFIG.chainId);$("switch-chain").classList.toggle("hidden",!wallet.account||wallet.chainId===CONFIG.chainId);$("change-wallet").classList.toggle("hidden",!wallet.account);$("disconnect-wallet").classList.toggle("hidden",!wallet.account);$("wallet-button").textContent=wallet.account?short(wallet.account):"Connect wallet";$("wallet-button").dataset.copyAddress=wallet.account||""}
 function showView(name){if(name==="admin"&&!wallet.isOwner)name="user";document.querySelectorAll(".view").forEach(v=>v.classList.add("hidden"));$("view-"+name).classList.remove("hidden");document.querySelectorAll(".nav-link").forEach(b=>b.classList.toggle("active",b.dataset.view===name));$("page-title").textContent=({user:"Buy tokens",overview:"Sale overview",admin:"Admin workspace"})[name]}
 function setOwnerNav(){document.querySelector(".admin-nav").classList.toggle("hidden",!wallet.isOwner);networkUI();if(!wallet.isOwner&&document.querySelector(".nav-link.active")?.dataset.view==="admin")showView("user")}
@@ -117,15 +126,13 @@ async function sendSaleTokens(){
   if(!Web3.utils.isAddress(to)||to.toLowerCase()==="0x0000000000000000000000000000000000000000")throw new Error("Enter a valid recipient wallet address.");
   const raw=fromUnits(amount,saleDecimals);if(raw<=0n)throw new Error("Enter an amount greater than zero.");
   const bal=BigInt(await saleToken.methods.balanceOf(wallet.account).call());if(raw>bal)throw new Error("Insufficient sale-token balance.");
-  const transferMethod=saleToken.methods.transfer(to,raw.toString());
-  const feeEstimate=await estimateWalletTransaction(transferMethod,{from:account,web3:wallet.web3});
-  const feeLabel=feeEstimate.feeWei?`Up to ${fmt(toUnits(feeEstimate.feeWei,18))} POL (estimate)`:"Wallet will calculate the network fee";
-  const accepted=await previewModal({title:"Review token transfer",message:"Verify the recipient and amount. Blockchain transfers are generally irreversible.",details:[["Token",saleSymbol],["Amount",`${fmt(amount)} ${saleSymbol}`],["Recipient",to],["Estimated network fee",feeLabel],["Network",`${CONFIG.chainName} · ${CONFIG.chainId}`]],confirmLabel:"Continue to wallet"});if(!accepted)return;
+  const feeLabel="Your wallet will estimate and display the network fee before you sign.";
+  const accepted=await previewModal({title:"Review token transfer",message:"Verify the recipient and amount. Blockchain transfers are generally irreversible.",details:[["Token",saleSymbol],["Amount",`${fmt(amount)} ${saleSymbol}`],["Recipient",to],["Network fee",feeLabel],["Network",`${CONFIG.chainName} · ${CONFIG.chainId}`]],confirmLabel:"Continue to wallet"});if(!accepted)return;
   const txToken=tokenContract(saleTokenAddress,wallet.web3),receipt=await sendWalletTransaction(txToken.methods.transfer(to,raw.toString()),{from:wallet.account,web3:wallet.web3});
   recordUserActivity({tx:receipt.transactionHash,title:"Sale tokens transferred",detail:`${fmt(amount)} ${saleSymbol} to ${short(to)}`},account);
   await showTxResult("Transfer confirmed",`${fmt(amount)} ${saleSymbol} was sent to ${short(to)}.`,receipt);
   $("send-amount").value="";await refreshSaleWalletBalance();await updatePaymentState(true);
- }catch(error){toast(error.message||"Token transfer failed.",true)}
+ }catch(error){await showTxFailure("Transfer not completed",error.message||"The transfer could not be completed. No successful transaction receipt was received.");toast(error.message||"Token transfer failed.",true)}
  finally{button.disabled=false;button.textContent=original}
 }
 async function refreshPaymentTokens(force=false,includeHistory=false){
@@ -138,8 +145,8 @@ async function refreshPaymentTokens(force=false,includeHistory=false){
  }
  for(const [key,fresh] of freshByAddress){if(merged.has(key))continue;const failures=(fresh.metadataError||fresh.stateFailures?.length)?1:0;merged.set(key,{...fresh,fetchFailures:failures});tokenReadFailures.set(key,failures)}
  const nativeAddress=CONFIG.native.toLowerCase(),byAddress=[...merged.values()].sort((a,b)=>Number(b.address.toLowerCase()===nativeAddress)-Number(a.address.toLowerCase()===nativeAddress));
- const seenAddresses=new Set();knownAssets=[];for(const token of byAddress){const address=token.address.toLowerCase();if(seenAddresses.has(address))continue;seenAddresses.add(address);knownAssets.push(token)}
- tokens=knownAssets.filter(t=>t.address.toLowerCase()!==String(saleTokenAddress||"").toLowerCase()&&t.accepted===true&&Number.isInteger(t.decimals)&&!!t.symbol&&t.rate!==null&&t.rate!==undefined&&t.reward!==null&&t.reward!==undefined);
+ const seenAddresses=new Set();knownAssets=[];for(const token of byAddress){const address=token.address.toLowerCase();if(token.internalOnly||address===nativeAddress||seenAddresses.has(address))continue;seenAddresses.add(address);knownAssets.push(token)}
+ tokens=knownAssets.filter(t=>t.address.toLowerCase()!==CONFIG.native.toLowerCase()&&t.address.toLowerCase()!==String(saleTokenAddress||"").toLowerCase()&&t.accepted===true&&Number.isInteger(t.decimals)&&!!t.symbol&&t.rate!==null&&t.rate!==undefined&&t.reward!==null&&t.reward!==undefined);
  const sel=$("payment-token");sel.replaceChildren();for(const t of tokens)sel.add(new Option(`${t.symbol} · ${t.name}`,t.address));
  const checkSelect=$("payment-token-check"),checkPrior=checkSelect?.value;if(checkSelect){checkSelect.replaceChildren(new Option("Select payment token",""));for(const t of tokens)checkSelect.add(new Option(`${t.symbol} · ${t.name}`,t.address));if(tokens.some(t=>t.address.toLowerCase()===String(checkPrior||"").toLowerCase()))checkSelect.value=checkPrior}
  selected=tokens.find(t=>t.address.toLowerCase()===String(previous||"").toLowerCase())||tokens[0]||null;if(selected)sel.value=selected.address;
@@ -151,8 +158,7 @@ function selectedToken(){const address=$("payment-token").value;return tokens.fi
 function balanceEntry(token){return balances.get(token.address.toLowerCase())||null}
 function maxSpendableRaw(token){const entry=balanceEntry(token);if(!entry||entry.raw===null)return 0n;const raw=entry.raw;if(token.address.toLowerCase()===CONFIG.native.toLowerCase()){const reserve=10n**16n;return raw>reserve?raw-reserve:0n}return raw}
 function balanceTokens(){
- const assets=[...knownAssets.filter(t=>t.address.toLowerCase()!==String(saleTokenAddress||"").toLowerCase()),...tokens,{address:saleTokenAddress,symbol:saleSymbol,name:"Sale token",decimals:saleDecimals,accepted:null,isSaleToken:true}],native=CONFIG.candidates.find(token=>token.address.toLowerCase()===CONFIG.native.toLowerCase());
- if(native&&!assets.some(token=>token.address.toLowerCase()===CONFIG.native.toLowerCase()))assets.unshift(native);
+ const assets=[...knownAssets.filter(t=>t.address.toLowerCase()!==String(saleTokenAddress||"").toLowerCase()&&!t.internalOnly&&t.address.toLowerCase()!==CONFIG.native.toLowerCase()),...tokens,{address:saleTokenAddress,symbol:saleSymbol,name:"Sale token",decimals:saleDecimals,accepted:null,isSaleToken:true}];
  const ordered=assets.filter(t=>Number.isInteger(t.decimals)&&t.decimals>=0&&t.decimals<=36).sort((a,b)=>Number(b.address.toLowerCase()===CONFIG.native.toLowerCase())-Number(a.address.toLowerCase()===CONFIG.native.toLowerCase()));const addresses=new Set(),unique=[];for(const token of ordered){const address=token.address.toLowerCase();if(addresses.has(address))continue;addresses.add(address);unique.push(token)}return unique;
 }
 async function refreshAllPaymentBalances(){
@@ -359,11 +365,9 @@ async function buy(){
   if(BigInt(q.paymentRaw)>maxSpendableRaw(token))throw new Error("Insufficient balance after reserving native POL for gas.");
   const approved=token.address.toLowerCase()===CONFIG.native.toLowerCase()?null:BigInt(await allowance(token));
   if(approved!==null&&approved<BigInt(q.paymentRaw))throw new Error("Approve this payment token before purchasing.");
-  const write=writeContract(wallet.web3),native=token.address.toLowerCase()===CONFIG.native.toLowerCase();
-  const purchaseMethod=native?write.methods.buyWithNative():write.methods.buyWithToken(token.address,q.paymentRaw);
-  const feeEstimate=await estimateWalletTransaction(purchaseMethod,{from:account,web3:wallet.web3,...(native?{value:q.paymentRaw}:{})});
-  const feeLabel=feeEstimate.feeWei?`Up to ${fmt(toUnits(feeEstimate.feeWei,18))} POL (estimate)`:"Wallet will calculate the network fee";
-  const accepted=await previewModal({title:"Review purchase",message:"Check the purchase details before continuing to your wallet.",details:[["You pay",`${fmt(amount)} ${token.symbol}`],["Purchase amount",`${fmt(q.output)} ${saleSymbol}`],["Estimated reward",rewardRaw>0n?`+${fmt(toUnits(rewardRaw,saleDecimals))} ${saleSymbol}`:"Not eligible"],["Total estimated",`${fmt(totalOut)} ${saleSymbol}`],["Estimated network fee",feeLabel],["Payment token",token.address],["Sale contract",CONFIG.contract],["Network",`${CONFIG.chainName} · ${CONFIG.chainId}`]],confirmLabel:"Continue to wallet"});
+  
+  const feeLabel="Your wallet will estimate and display the network fee before you sign.";
+  const accepted=await previewModal({title:"Review purchase",message:"Check the purchase details before continuing to your wallet.",details:[["You pay",`${fmt(amount)} ${token.symbol}`],["Purchase amount",`${fmt(q.output)} ${saleSymbol}`],["Estimated reward",rewardRaw>0n?`+${fmt(toUnits(rewardRaw,saleDecimals))} ${saleSymbol}`:"Not eligible"],["Total estimated",`${fmt(totalOut)} ${saleSymbol}`],["Network fee",feeLabel],["Payment token",token.address],["Sale contract",CONFIG.contract],["Network",`${CONFIG.chainName} · ${CONFIG.chainId}`]],confirmLabel:"Continue to wallet"});
   if(!accepted)return;
   $("buy-button").disabled=true;$("buy-button").textContent="Confirm in wallet…";
   const receipt=await purchase(amount,token);
@@ -371,23 +375,21 @@ async function buy(){
   await showTxResult("Purchase confirmed",`You paid ${fmt(amount)} ${token.symbol}. Estimated purchase plus reward: ${fmt(totalOut)} ${saleSymbol}. The on-chain receipt is authoritative.`,receipt);
   $("pay-amount").value="";$("receive-amount").value="";$("amount-slider").value=0;await refreshSale();await refreshSaleWalletBalance();await refreshPaymentTokens();await updatePaymentState(true);
   if(analytics||document.querySelector(".nav-link.active")?.dataset.view==="overview")refreshAnalytics().catch(error=>console.warn("Analytics refresh failed after purchase.",error));
- }catch(e){toast(e.message||"Purchase failed.",true)}finally{await updateEstimate(false);await updateAllowanceUI()}
+ }catch(e){await showTxFailure("Purchase not completed",e.message||"The purchase could not be completed. No successful transaction receipt was received.");toast(e.message||"Purchase failed.",true)}finally{await updateEstimate(false);await updateAllowanceUI()}
 }
 async function approveCurrent(){
  const button=$("approve-button");try{
   const token=selected,account=wallet.account,amount=$("pay-amount").value;
   if(!token)throw new Error("Choose a payment method first.");if(token.address.toLowerCase()===CONFIG.native.toLowerCase()){ $("allowance-row").classList.add("hidden");return; }if(!amount)throw new Error("Enter the amount you want to spend first.");
   const q=await quote(amount,token);
-  const approvalMethod=tokenContract(token.address,wallet.web3).methods.approve(CONFIG.contract,q.paymentRaw);
-  const feeEstimate=await estimateWalletTransaction(approvalMethod,{from:account,web3:wallet.web3});
-  const feeLabel=feeEstimate.feeWei?`Up to ${fmt(toUnits(feeEstimate.feeWei,18))} POL (estimate)`:"Wallet will calculate the network fee";
-  const accepted=await previewModal({title:"Review token approval",message:"This approval allows the sale contract to spend the selected payment-token amount from your wallet.",details:[["Token",`${token.symbol} · ${token.address}`],["Approval amount",`${fmt(amount)} ${token.symbol}`],["Spender",CONFIG.contract],["Estimated network fee",feeLabel],["Network",`${CONFIG.chainName} · ${CONFIG.chainId}`]],confirmLabel:"Continue to wallet"});
+  const feeLabel="Your wallet will estimate and display the network fee before you sign.";
+  const accepted=await previewModal({title:"Review token approval",message:"This approval allows the sale contract to spend the selected payment-token amount from your wallet.",details:[["Token",`${token.symbol} · ${token.address}`],["Approval amount",`${fmt(amount)} ${token.symbol}`],["Spender",CONFIG.contract],["Network fee",feeLabel],["Network",`${CONFIG.chainName} · ${CONFIG.chainId}`]],confirmLabel:"Continue to wallet"});
   if(!accepted)return;button.disabled=true;button.textContent="Confirm in wallet…";
   const receipt=await approvePayment(token,amount);
   recordUserActivity({tx:receipt.transactionHash,title:"Payment token approved",detail:`${fmt(amount)} ${token.symbol} approved for the sale`},account);
   await showTxResult("Approval confirmed",`${fmt(amount)} ${token.symbol} is approved for the sale contract.`,receipt);
   await refreshPaymentTokens();await updatePaymentState(true);
- }catch(e){toast(e.message||"Approval failed.",true)}finally{button.disabled=false;button.textContent="Approve"}
+ }catch(e){await showTxFailure("Approval not completed",e.message||"The approval could not be completed. No successful transaction receipt was received.");toast(e.message||"Approval failed.",true)}finally{button.disabled=false;button.textContent="Approve"}
 }
 function isEditableTarget(target){return !!target?.closest?.('input,textarea,select,[contenteditable="true"],[role="textbox"]')}
 function addressElementFromTarget(target){
@@ -421,7 +423,7 @@ function bindInfoTips(){
  const close=()=>{if(active)active.classList.remove("tip-open");active=null;if(closeTimer)clearTimeout(closeTimer);closeTimer=null};
  document.addEventListener("click",event=>{
   const tip=event.target.closest?.(".info-tip");
-  if(tip){event.preventDefault();event.stopPropagation();if(active===tip){close();return}close();active=tip;tip.classList.add("tip-open");closeTimer=setTimeout(close,60000);return}
+  if(tip){event.preventDefault();event.stopPropagation();if(active===tip){close();return}close();active=tip;const rect=tip.getBoundingClientRect(),width=Math.min(260,window.innerWidth-24),left=Math.max(12,Math.min(window.innerWidth-width-12,rect.left+rect.width/2-width/2)),top=Math.max(12,rect.top-112);tip.style.setProperty("--tip-left",`${left}px`);tip.style.setProperty("--tip-top",`${top}px`);tip.classList.add("tip-open");closeTimer=setTimeout(close,60000);return}
   if(active&&!event.target.closest?.(".info-tip"))close();
  });
  document.addEventListener("keydown",event=>{if(event.key==="Escape")close()});

@@ -41,10 +41,22 @@ export async function estimateWalletTransaction(method, options = {}) {
   const chainId = Number(await web3.eth.getChainId());
   if (chainId !== CONFIG.chainId) throw new Error(`Wallet network changed to chain ${chainId}. Switch back to ${CONFIG.chainName} before retrying.`);
   let estimate;
+  try {
+    // Simulate first so providers that return a generic estimateGas error can
+    // still expose the contract's revert reason when eth_call includes it.
+    await method.call({ ...tx, from });
+  } catch (error) {
+    const data = error?.data?.data || error?.data || error?.cause?.data;
+    const reason = error?.reason || error?.data?.message || error?.cause?.message || error?.message || "Unknown contract simulation error";
+    const detail = data && typeof data === "string" && data !== "0x" ? ` Revert data: ${data}` : " The RPC did not return a decoded Solidity revert reason.";
+    throw new Error(`The contract rejected this transaction during preflight. Nothing was submitted. ${reason}.${detail}`);
+  }
   try { estimate = BigInt(await method.estimateGas({ ...tx, from })); }
   catch (error) {
-    const reason = error?.cause?.message || error?.data?.message || error?.reason || error?.message || "Unknown estimation error";
-    throw new Error(`The wallet could not estimate this transaction's gas. No transaction was submitted. ${reason}`);
+    const reason = error?.reason || error?.data?.message || error?.cause?.message || error?.message || "Unknown estimation error";
+    const data = error?.data?.data || error?.data || error?.cause?.data;
+    const detail = data && typeof data === "string" && data !== "0x" ? ` Revert data: ${data}` : " The RPC did not return a decoded Solidity revert reason.";
+    throw new Error(`The wallet could not estimate this transaction's gas. No transaction was submitted. ${reason}.${detail}`);
   }
   if (estimate <= 0n) throw new Error("The wallet returned an invalid gas estimate. No transaction was submitted.");
   const gas = (estimate * 120n + 99n) / 100n;

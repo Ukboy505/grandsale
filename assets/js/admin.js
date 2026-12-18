@@ -1,7 +1,7 @@
 import {CONFIG} from "./config.js";
-import {contract,tokenContract,readWeb3,saleTokenAddress,saleDecimals,saleSymbol,toUnits,fromUnits,writeContract} from "./contract.js";
+import {contract,tokenContract,readWeb3,saleTokenAddress,saleDecimals,saleSymbol,toUnits,fromUnits,writeContract,getTokenDecimals} from "./contract.js";
 import {wallet} from "./wallet.js";
-import {sendWalletTransaction,estimateWalletTransaction} from "./transactions.js";
+import {sendWalletTransaction} from "./transactions.js";
 import {friendlyRateToRaw,rawRateToFriendly} from "./purchases.js";
 export async function adminCall(method,...args){
  if(!wallet.account||!wallet.web3||wallet.chainId!==CONFIG.chainId)throw new Error("Connect the owner wallet to Polygon Amoy first.");
@@ -48,10 +48,10 @@ function updateRewardHint(tokens){
 async function populateWithdraw(tokens,knownAssets){
  const select=document.getElementById("withdraw-token"),prior=select.value;
  select.replaceChildren(option("","Select asset to withdraw"));
- const assets=[{address:CONFIG.native,symbol:"POL",name:"Polygon native token",decimals:18},...knownAssets.filter(t=>t.address.toLowerCase()!==CONFIG.native.toLowerCase()),{address:saleTokenAddress,symbol:saleSymbol,name:"Sale token",decimals:saleDecimals}];
+ const assets=[{address:CONFIG.native,symbol:"POL",name:"Native POL balance",decimals:CONFIG.nativeDecimals,native:true},...knownAssets.filter(t=>!t.internalOnly),{address:saleTokenAddress,symbol:saleSymbol,name:"Sale token",decimals:saleDecimals}];
  const unique=[...new Map(assets.map(a=>[a.address.toLowerCase(),a])).values()];
  const balances=await settledInBatches(unique,4,async asset=>{
-  const raw=asset.address.toLowerCase()===CONFIG.native.toLowerCase()?await readWeb3.eth.getBalance(CONFIG.contract):await tokenContract(asset.address).methods.balanceOf(CONFIG.contract).call();
+  const raw=asset.native?await readWeb3.eth.getBalance(CONFIG.contract):await tokenContract(asset.address).methods.balanceOf(CONFIG.contract).call();
   return {asset,raw};
  });
  for(const result of balances){
@@ -67,9 +67,7 @@ export function bindAdmin(refresh,tokensGetter,allAssetsGetter=tokensGetter){
   try{
    const values=await args();if(!values)return;
    const labels={pause:"Pause the sale",unpause:"Resume the sale",addPaymentToken:"Add payment token",removePaymentToken:"Remove payment token",setRate:"Update payment rate",removeRate:"Remove payment rate",setMinBuyToReward:"Set reward minimum",removeMinBuyToReward:"Remove reward minimum",setReward:"Set purchase reward",removeReward:"Remove purchase reward",withdraw:"Withdraw treasury assets"};
-   const methodCall=writeContract(wallet.web3).methods[method](...values);
-   const feeEstimate=await estimateWalletTransaction(methodCall,{from:wallet.account,web3:wallet.web3});
-   const feeLabel=feeEstimate.feeWei?`Up to ${Number(toUnits(feeEstimate.feeWei,18)).toLocaleString(undefined,{maximumSignificantDigits:3})} POL (estimate)`:"Wallet will calculate the network fee";
+   const feeLabel="Your wallet will estimate and display the network fee before you sign.";
    const descriptions={pause:"Temporarily stop token purchases. Existing balances and owner controls remain available.",unpause:"Resume token purchases for users.",addPaymentToken:"Register this ERC-20 token as an accepted payment method. The token must be deployed on Polygon Amoy.",removePaymentToken:"Remove this token from the sale's accepted payment methods. This does not transfer or burn tokens.",setRate:"Change how many sale tokens users receive for each unit of this payment token.",removeRate:"Remove the configured exchange rate for this payment token.",setMinBuyToReward:"Set the minimum sale-token purchase amount required for reward eligibility.",removeMinBuyToReward:"Disable the minimum-purchase threshold used for reward eligibility.",setReward:"Set the reward percentage granted for eligible purchases made with this payment token.",removeReward:"Remove the reward percentage for this payment token.",withdraw:"Transfer the selected asset from the sale contract treasury to the owner wallet."};
    const addressValue=values.find(value=>typeof value==="string"&&/^0x[a-fA-F0-9]{40}$/.test(value));
    const detailRows=[["Action",labels[method]||method]];
@@ -79,18 +77,18 @@ export function bindAdmin(refresh,tokensGetter,allAssetsGetter=tokensGetter){
    if(method==="setMinBuyToReward")detailRows.push(["Minimum purchase (raw sale-token units)",String(values[0])]);
    if(method==="withdraw")detailRows.push(["Withdrawal amount (raw units)",String(values[1])]);
    if(method==="addPaymentToken")detailRows.push(["Registration", "Token contract verified on Polygon Amoy"]);
-   detailRows.push(["Sale contract",CONFIG.contract],["Estimated network fee",feeLabel],["Network",`${CONFIG.chainName} · ${CONFIG.chainId}`]);
+   detailRows.push(["Sale contract",CONFIG.contract],["Network fee",feeLabel],["Network",`${CONFIG.chainName} · ${CONFIG.chainId}`]);
    const accepted=await window.grandSalePreview({title:`Review: ${labels[method]||method}`,message:descriptions[method]||"Review this owner action. The wallet will show the final transaction request and network fee before signing.",details:detailRows,confirmLabel:"Continue to wallet"});
    if(!accepted)return;
    const receipt=await adminCall(method,...values);
    await window.grandSaleShowResult("Owner transaction confirmed",`${labels[method]||method} was confirmed on-chain.`,receipt);
    if(after)await after();window.dispatchEvent(new Event("grand-sale-refresh"));
   }
-  catch(error){window.dispatchEvent(new CustomEvent("grand-sale-toast",{detail:{message:error.message||"Transaction failed.",error:true}}))}
+  catch(error){if(window.grandSaleShowFailure)await window.grandSaleShowFailure("Owner action not completed",error.message||"The owner action could not be completed. No successful transaction receipt was received.");window.dispatchEvent(new CustomEvent("grand-sale-toast",{detail:{message:error.message||"Transaction failed.",error:true}}))}
   finally{button.disabled=false;button.textContent=original}
  });
  bind("pause-button","pause",()=>[]);bind("unpause-button","unpause",()=>[]);
- bind("add-payment","addPaymentToken",async()=>{const address=document.getElementById("new-payment").value.trim();if(!Web3.utils.isAddress(address)||address.toLowerCase()===CONFIG.native.toLowerCase()||address.toLowerCase()===saleTokenAddress.toLowerCase())throw new Error("Enter a valid payment-token contract address.");const code=await readWeb3.eth.getCode(address);if(!code||code==="0x"||code==="0x0")throw new Error("No token contract was found at that address on Polygon Amoy.");const decimals=Number(await tokenContract(address).methods.decimals().call());if(!Number.isInteger(decimals)||decimals<0||decimals>36)throw new Error("The token returned invalid decimal information.");return [address]},async()=>{
+ bind("add-payment","addPaymentToken",async()=>{const address=document.getElementById("new-payment").value.trim();if(!Web3.utils.isAddress(address)||address.toLowerCase()===CONFIG.native.toLowerCase()||address.toLowerCase()===saleTokenAddress.toLowerCase())throw new Error("Enter a valid payment-token contract address.");const code=await readWeb3.eth.getCode(address);if(!code||code==="0x"||code==="0x0")throw new Error("No token contract was found at that address on Polygon Amoy.");await getTokenDecimals(address,readWeb3,{force:true});return [address]},async()=>{
   const address=document.getElementById("new-payment").value.trim();try{const saved=JSON.parse(localStorage.getItem("grandsale.paymentTokens")||"[]");if(!Array.isArray(saved))throw new Error("Invalid saved token list");if(!saved.some(x=>String(x).toLowerCase()===address.toLowerCase()))saved.push(address);localStorage.setItem("grandsale.paymentTokens",JSON.stringify(saved))}catch{}
  });
  bind("remove-payment","removePaymentToken",()=>{const address=document.getElementById("remove-payment-token").value;if(!address)throw new Error("Select a payment token to remove.");return [address]});
@@ -103,10 +101,12 @@ export function bindAdmin(refresh,tokensGetter,allAssetsGetter=tokensGetter){
  bind("withdraw-button","withdraw",async()=>{
   const address=document.getElementById("withdraw-token").value,value=document.getElementById("withdraw-amount").value;
   if(!address)throw new Error("Select an asset.");
-  const asset=address.toLowerCase()===CONFIG.native.toLowerCase()?{decimals:18}:address.toLowerCase()===saleTokenAddress.toLowerCase()?{decimals:saleDecimals}:allAssetsGetter().find(t=>t.address.toLowerCase()===address.toLowerCase());
+  const asset=address.toLowerCase()===saleTokenAddress.toLowerCase()?{decimals:saleDecimals}:allAssetsGetter().find(t=>t.address.toLowerCase()===address.toLowerCase());
   if(!asset)throw new Error("Token metadata unavailable.");
-  const raw=fromUnits(value,asset.decimals);if(raw<=0n)throw new Error("Enter an amount greater than zero.");
-  const available=address.toLowerCase()===CONFIG.native.toLowerCase()?await readWeb3.eth.getBalance(CONFIG.contract):await tokenContract(address).methods.balanceOf(CONFIG.contract).call();
+  const native=address.toLowerCase()===CONFIG.native.toLowerCase();
+  const decimals=native?CONFIG.nativeDecimals:address.toLowerCase()===saleTokenAddress.toLowerCase()?saleDecimals:await getTokenDecimals(address,readWeb3,{force:true});
+  const raw=fromUnits(value,decimals);if(raw<=0n)throw new Error("Enter an amount greater than zero.");
+  const available=native?await readWeb3.eth.getBalance(CONFIG.contract):await tokenContract(address).methods.balanceOf(CONFIG.contract).call();
   if(raw>BigInt(available))throw new Error("The sale contract does not hold enough of this asset.");
   return [address,raw.toString()];
  });
