@@ -1,12 +1,11 @@
 /**
  * Wallet-native transaction pipeline.
  *
- * Gas fields are intentionally omitted so the connected wallet simulates the
- * exact request it will sign. If Web3.js's internal preflight estimate fails
- * for a *transient* reason (RPC hiccup, gas-price fetch, etc.) the send is
- * retried ONCE with an explicit generous gas limit so the request reaches the
- * wallet for final validation. Real reverts (execution reverted / invalid
- * opcode / out of gas) and user rejections are never retried.
+ * Do not pre-estimate gas or override fee fields here. The connected wallet
+ * must simulate the exact request it will sign and choose its own gas/fee
+ * parameters. This mirrors the working legacy dApp's .send({ from }) flow,
+ * while retaining chain checks, receipt validation, and transaction-hash
+ * recovery when receipt polling fails after broadcast.
  */
 import { CONFIG } from "./config.js";
 
@@ -66,9 +65,13 @@ function normalizeError(error, hash) {
   return attachTransactionDetails(original, hash);
 }
 
+/**
+ * Retained as a compatibility export for callers that need transaction
+ * readiness information. Gas is intentionally delegated to the wallet.
+ */
 export async function estimateWalletTransaction(method, options = {}) {
-  const { web3, expectedChainId = CONFIG.chainId } = options;
-  if (!options.from) throw new Error("The connected wallet address is unavailable.");
+  const { web3, expectedChainId = CONFIG.chainId, ...tx } = options;
+  if (!tx.from) throw new Error("The connected wallet address is unavailable.");
   if (!web3) throw new Error("The connected wallet transaction provider is unavailable.");
   if (Number(expectedChainId) !== CONFIG.chainId) {
     throw new Error(`Wallet network state is not ${CONFIG.chainName}. Switch networks before retrying.`);
@@ -80,6 +83,7 @@ export async function estimateWalletTransaction(method, options = {}) {
     }
   } catch (error) {
     if (!isTransientRpcError(error)) throw error;
+    console.warn("Wallet chain read is temporarily unavailable; the wallet will validate the active chain when signing.", error?.message || error);
   }
   return { gas: null, walletEstimate: true, feeWei: null };
 }
@@ -91,7 +95,9 @@ async function executeSend(method, tx, from, extra) {
       const pending = method.send({ ...tx, from, ...extra });
       if (pending && typeof pending.on === "function") {
         pending.on("transactionHash", hash => { if (hash) transactionHash = hash; });
-        pending.on("receipt", receipt => { if (receipt?.transactionHash) transactionHash = receipt.transactionHash; });
+        pending.on("receipt", receipt => {
+          if (receipt?.transactionHash) transactionHash = receipt.transactionHash;
+        });
       }
       Promise.resolve(pending).then(
         receipt => resolve({ receipt, transactionHash: receipt?.transactionHash || transactionHash }),
@@ -123,6 +129,8 @@ export async function sendWalletTransaction(method, options = {}) {
     throw new Error(`Wallet network state is not ${CONFIG.chainName}. Switch networks before retrying.`);
   }
 
+  // Verify the provider's live chain when possible. A transient RPC read
+  // failure is not allowed to prevent the wallet from validating the request.
   try {
     const chainId = Number(await web3.eth.getChainId());
     if (chainId !== CONFIG.chainId) {

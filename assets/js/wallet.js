@@ -14,6 +14,8 @@ export async function connectWallet(){
 }
 export async function changeWallet(){
  if(!window.ethereum)throw new Error("No injected wallet was found.");
+ // MetaMask owns account selection. Re-requesting eth_accounts permission opens
+ // its account chooser; the dApp must never attempt to select or derive accounts.
  try{await window.ethereum.request({method:"wallet_requestPermissions",params:[{eth_accounts:{}}]})}
  catch(error){if(error.code!==-32601)throw error;await window.ethereum.request({method:"eth_requestAccounts"})}
  const accounts=await window.ethereum.request({method:"eth_accounts"});if(!accounts?.length)throw new Error("No wallet account was selected. Choose an account in your wallet and retry.");
@@ -30,6 +32,7 @@ export async function switchToSaleNetwork(){
  catch(error){
   if(error.code!==4902)throw error;
   await addSaleNetwork();
+  // Adding a chain does not guarantee that the wallet switched to it.
   await window.ethereum.request({method:"wallet_switchEthereumChain",params:[{chainId:CONFIG.chainHex}]});
  }
  const actual=Number(await window.ethereum.request({method:"eth_chainId"}));
