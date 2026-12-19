@@ -53,7 +53,7 @@ export async function initRead(){
   if(chain!==CONFIG.chainId)throw new Error(`The configured read service is on chain ${chain}, not ${CONFIG.chainName} (${CONFIG.chainId}).`);
   // The configured GrandSale deployment is trusted; do not gate initialization on bytecode or deployment-receipt verification.
   contract=new readWeb3.eth.Contract(ABI,CONFIG.contract);
-  const required=["owner","token","paused","minBuyToReward","rates","rewards","buyWithToken","buyWithNative"];
+  const required=["owner","token","paused","minBuyToReward","paymentTokens","totalSold","totalRewarded","buyWithToken","buyWithNative","withdraw"];
   for(const name of required)if(!contract.methods[name])throw new Error(`The configured ABI is missing the required ${name} method.`);
   saleTokenAddress=await contract.methods.token().call();
   if(!Web3.utils.isAddress(saleTokenAddress))throw new Error("The sale contract returned an invalid sale-token address.");
@@ -121,8 +121,11 @@ async function inspectToken(address){
   const native=address.toLowerCase()===CONFIG.native.toLowerCase();
   let accepted=false,acceptedKnown=false,rate=null,reward=null,totalRaised=null,stateFailures=[];
   try{
-    try{accepted=!!(await contract.methods.isPaymentToken(address).call());acceptedKnown=true;if(accepted){const [r,w]=await Promise.allSettled([contract.methods.rates(address).call(),contract.methods.rewards(address).call()]);if(r.status==="fulfilled")rate=r.value;else stateFailures.push("rate");if(w.status==="fulfilled")reward=w.value;else stateFailures.push("reward");}}
-    catch{const legacy=await contract.methods.paymentTokens(address).call();accepted=!!(legacy.isAccepted??legacy[0]);acceptedKnown=true;rate=legacy.rate??legacy[1]??"0";reward=legacy.reward??legacy[2]??"0";totalRaised=legacy.totalRaised??legacy[3]??"0";}
+    const settings=await contract.methods.paymentTokens(address).call();
+    accepted=!!(settings.isAccepted??settings[0]);acceptedKnown=true;
+    rate=settings.rate??settings[1]??"0";
+    reward=settings.reward??settings[2]??"0";
+    totalRaised=settings.totalRaised??settings[3]??"0";
   }catch(error){return {...candidate,address,acceptedKnown:false,metadataError:error.message,metaFailures:["payment settings"]}}
   if(native)return {...candidate,address,decimals:null,symbol:"POL",name:"Native POL sentinel (internal only)",accepted,acceptedKnown,rate,reward,totalRaised,metaFailures:["native decimals are protocol-defined; use the configured chain native precision"],stateFailures,internalOnly:true};
   if(address.toLowerCase()===CONFIG.nativeSystemToken.toLowerCase())return {...candidate,address,decimals:CONFIG.nativeDecimals,symbol:"POL",name:"Native POL",accepted,acceptedKnown,rate,reward,totalRaised,metaFailures:[],stateFailures,native:true};

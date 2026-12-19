@@ -8,7 +8,7 @@ import {renderSalesChart} from "./charts.js";
 import {renderActivity,short,collapseTransactionEvents} from "./activity.js";
 import {populateAdmin,bindAdmin} from "./admin.js";
 import {sendWalletTransaction} from "./transactions.js";
-let tokens=[],knownAssets=[],selected=null,analytics=null,refreshTimer=null,ownerCheckSeq=0,readReady=false,refreshing=false,refreshQueued=false,salePaused=null,saleInventoryRaw=null,minRewardRaw=null,balanceRefreshSeq=0,lastAdminRefresh=0,walletEventVersion=0,chartLoadPromise=null,web3LoadPromise=null,estimateSeq=0;
+let tokens=[],knownAssets=[],selected=null,analytics=null,refreshTimer=null,ownerCheckSeq=0,readReady=false,refreshing=false,refreshQueued=false,salePaused=true,saleInventoryRaw=0n,minRewardRaw=0n,balanceRefreshSeq=0,lastAdminRefresh=0,walletEventVersion=0,chartLoadPromise=null,web3LoadPromise=null,estimateSeq=0;
 const balances=new Map(),tokenReadFailures=new Map(),readFailureCounts=new Map();
 const trackedTokenAddresses=()=>[saleTokenAddress,...knownAssets.map(x=>x.address)].filter(a=>a&&a.toLowerCase()!==CONFIG.native.toLowerCase());
 let lastHandledEventKey="",lastEventPoll=0,liveLogSubscriptions=[];
@@ -73,8 +73,18 @@ function showTxResult(title,message,receipt){
   const outside=e=>{if(e.target===modal)finish()},escape=e=>{if(e.key==="Escape")finish()};confirm.addEventListener("click",finish);modal.addEventListener("click",outside);document.addEventListener("keydown",escape);
  });
 }
+function readableError(error,depth=0){
+ if(depth>5||error==null)return "";
+ if(typeof error==="string")return error;
+ if(typeof error!=="object")return String(error);
+ const nested=[error.cause,error.data?.originalError,error.data,error.error,error.originalError,error.response?.data].map(value=>readableError(value,depth+1)).find(Boolean);
+ if(nested)return nested;
+ const direct=[error.shortMessage,error.reason,error.message,error.details].find(value=>typeof value==="string"&&value.trim());
+ if(direct)return direct.trim();
+ try{return JSON.stringify(error)}catch{return "The wallet returned an unreadable error object."}
+}
 async function showTxFailure(title,errorOrMessage){
- const error=errorOrMessage instanceof Error?errorOrMessage:null,message=error?.message||String(errorOrMessage||"Transaction was not confirmed."),hash=error?.transactionHash||error?.cause?.transactionHash||null;
+ const error=errorOrMessage&&typeof errorOrMessage==="object"?errorOrMessage:null,message=readableError(errorOrMessage)||"Transaction was not confirmed.",hash=error?.transactionHash||error?.cause?.transactionHash||null;
  const modal=$("preview-modal"),heading=$("preview-title"),copy=$("preview-message"),rows=$("preview-details"),confirm=$("preview-confirm"),cancel=$("preview-cancel");
  if(modal.parentElement!==document.body)document.body.append(modal);
  heading.textContent=title;copy.textContent=message;rows.replaceChildren();
@@ -91,7 +101,7 @@ function showView(name){if(name==="admin"&&!wallet.isOwner)name="user";document.
 function setOwnerNav(){document.querySelector(".admin-nav").classList.toggle("hidden",!wallet.isOwner);networkUI();if(!wallet.isOwner&&document.querySelector(".nav-link.active")?.dataset.view==="admin")showView("user")}
 async function checkOwnerRace(){const seq=++ownerCheckSeq,account=wallet.account,chain=wallet.chainId;const result=await verifyOwner();if(seq!==ownerCheckSeq||account!==wallet.account||chain!==wallet.chainId)return false;setOwnerNav();return result}
 async function refreshSale(){
- const results=await Promise.allSettled([contract.methods.paused().call(),inventory(),contract.methods.minBuyToReward().call(),refreshSaleTokenMetadata()]);
+ const results=await Promise.allSettled([contract.methods.paused().call(),inventory(),contract.methods.minBuyToReward().call(),refreshSaleTokenMetadata(),contract.methods.totalSold().call(),contract.methods.totalRewarded().call()]);
  if(results[0].status==="fulfilled")salePaused=!!results[0].value;else console.warn("Sale pause status refresh failed.",results[0].reason);
  if(results[1].status==="fulfilled")saleInventoryRaw=BigInt(results[1].value);else console.warn("Sale inventory refresh failed.",results[1].reason);
  if(results[2].status==="fulfilled")minRewardRaw=BigInt(results[2].value||0);else console.warn("Reward threshold refresh failed.",results[2].reason);
@@ -99,19 +109,27 @@ async function refreshSale(){
  updateReadHealth(["inventory","overview-inventory"],"sale-inventory",results[1].status==="fulfilled");
  updateReadHealth(["sale-state"],"reward-threshold",results[2].status==="fulfilled");
  updateReadHealth(["sale-symbol-label","receive-symbol"],"sale-token-metadata",results[3].status==="fulfilled");
- const bal=saleInventoryRaw===null?"—":fmt(toUnits(saleInventoryRaw,saleDecimals));
- const min=minRewardRaw===null?"—":fmt(toUnits(minRewardRaw,saleDecimals));
- $("sale-status").textContent=salePaused===null?"Sale status unavailable":salePaused?"Sale paused":"Sale active";
- $("sale-status").classList.toggle("paused",salePaused===true);
- $("sale-state").textContent=salePaused===null?"—":salePaused?"Paused":"Active";
- $("inventory").textContent=saleInventoryRaw===null?"—":`${bal} ${saleSymbol}`;
- $("overview-inventory").textContent=saleInventoryRaw===null?"—":`${bal} ${saleSymbol}`;
+ for(const [id,result] of [["total-sold",results[4]],["total-rewarded",results[5]]]){
+  const el=$(id);
+  el.textContent=result.status==="fulfilled"&&saleDecimals!==null?`${fmt(toUnits(result.value,saleDecimals))} ${saleSymbol}`:"Temporarily unavailable";
+  updateReadHealth([id],id,result.status==="fulfilled");
+ }
+ const minStat=$("minimum-reward-purchase");
+ minStat.textContent=results[2].status==="fulfilled"&&saleDecimals!==null?`${fmt(toUnits(results[2].value,saleDecimals))} ${saleSymbol}`:"Temporarily unavailable";
+ updateReadHealth(["minimum-reward-purchase"],"minimum-reward-purchase",results[2].status==="fulfilled");
+ const bal=saleInventoryRaw.toString(),min=minRewardRaw.toString(),paused=salePaused;
+ $("sale-status").textContent=salePaused?"Sale paused":"Sale active";
+ $("sale-status").classList.toggle("paused",salePaused);
+ $("sale-state").textContent=salePaused?"Paused":"Active";
+ $("inventory").textContent=`${fmt(toUnits(bal,saleDecimals))} ${saleSymbol}`;
+ $("overview-inventory").textContent=`${fmt(toUnits(bal,saleDecimals))} ${saleSymbol}`;
  $("contract-short").textContent=short(CONFIG.contract);$("contract-short").dataset.copyAddress=CONFIG.contract;
  $("token-short").textContent=short(saleTokenAddress);$("token-short").dataset.copyAddress=saleTokenAddress;
  $("sale-symbol-label").textContent=saleSymbol;
  $("receive-symbol").textContent=saleSymbol;
  await updateEstimate(false);
 }
+
 async function refreshSaleWalletBalance(){
  if(!wallet.account||wallet.chainId!==CONFIG.chainId){if(!wallet.account||!$("sale-wallet-balance").dataset.verified)$("sale-wallet-balance").textContent="Connect on Polygon Amoy";return}
  const account=wallet.account.toLowerCase();
@@ -130,7 +148,7 @@ async function sendSaleTokens(){
   const bal=BigInt(await saleToken.methods.balanceOf(wallet.account).call());if(raw>bal)throw new Error("Insufficient sale-token balance.");
   const feeLabel="Your wallet will estimate and display the network fee before you sign.";
   const accepted=await previewModal({title:"Review token transfer",message:"Verify the recipient and amount. Blockchain transfers are generally irreversible.",details:[["Token",saleSymbol],["Amount",`${fmt(amount)} ${saleSymbol}`],["Recipient",to],["Network fee",feeLabel],["Network",`${CONFIG.chainName} · ${CONFIG.chainId}`]],confirmLabel:"Continue to wallet"});if(!accepted)return;
-  const txToken=tokenContract(saleTokenAddress,wallet.web3),receipt=await sendWalletTransaction(txToken.methods.transfer(to,raw.toString()),{from:wallet.account,web3:wallet.web3,expectedChainId:wallet.chainId});
+  const txToken=tokenContract(saleTokenAddress,wallet.web3),receipt=await sendWalletTransaction(txToken.methods.transfer(to,raw.toString()),{from:wallet.account,to:saleTokenAddress,web3:wallet.web3,expectedChainId:wallet.chainId});
   recordUserActivity({tx:receipt.transactionHash,title:"Sale tokens transferred",detail:`${fmt(amount)} ${saleSymbol} to ${short(to)}`},account);
   await showTxResult("Transfer confirmed",`${fmt(amount)} ${saleSymbol} was sent to ${short(to)}.`,receipt);
   $("send-amount").value="";await refreshSaleWalletBalance();await updatePaymentState(true);
@@ -166,13 +184,7 @@ function balanceTokens(){
 async function refreshAllPaymentBalances(){
  if(!wallet.account||wallet.chainId!==CONFIG.chainId)return;
  const account=wallet.account.toLowerCase(),seq=++balanceRefreshSeq,assets=balanceTokens();
- let results=await settledInBatches(assets,4,async t=>({raw:BigInt(await paymentBalance(t))}));
- const failedIndices=results.map((r,i)=>r.status==="rejected"?i:-1).filter(i=>i>=0);
- if(failedIndices.length){
-  await new Promise(r=>setTimeout(r,800));
-  const retry=await settledInBatches(failedIndices.map(i=>assets[i]),2,async t=>({raw:BigInt(await paymentBalance(t))}));
-  retry.forEach((r,j)=>{results[failedIndices[j]]=r});
- }
+ const results=await settledInBatches(assets,4,async t=>({raw:BigInt(await paymentBalance(t))}));
  if(seq!==balanceRefreshSeq||wallet.account?.toLowerCase()!==account||wallet.chainId!==CONFIG.chainId)return;
  let changed=false;
  results.forEach((result,index)=>{
@@ -237,28 +249,35 @@ function syncSlider(){
  try{const max=maxSpendableRaw(selected),amount=fromUnits($("pay-amount").value||"0",selected.decimals);let step=max>0n?(amount*1000n+max/2n)/max:0n;if(step<0n)step=0n;if(step>1000n)step=1000n;$("amount-slider").value=step.toString()}
  catch{$("amount-slider").value="0"}
 }
+function calculatePurchaseReward(baseRaw,rewardPercent){
+ const base=BigInt(baseRaw),pct=BigInt(rewardPercent||0),eligible=base>=minRewardRaw;
+ const configured=pct>0n;
+ const misconfigured=eligible&&!configured;
+ const rewardRaw=eligible&&configured?(base*pct)/100n:0n;
+ return {eligible,configured,misconfigured,rewardRaw,totalRaw:base+rewardRaw};
+}
 async function updateEstimate(updateReverse=true){
  const seq=++estimateSeq,token=selected,amount=$("pay-amount").value;
  if(!token){$("estimated-output").textContent=`— ${saleSymbol}`;$("buy-button").disabled=true;return}
  if(!amount||Number(amount)<=0){if(updateReverse)$("receive-amount").value="";$("estimated-output").textContent=`— ${saleSymbol}`;$("reward-estimate").textContent="Enter a payment amount to calculate any eligible reward.";$("buy-button").disabled=true;$("buy-button").textContent="Enter an amount";syncSlider();return}
- if(salePaused===null||saleInventoryRaw===null){
-  $("estimated-output").textContent="Checking sale status…";
-  $("reward-estimate").textContent="Sale state is being verified. Please wait a moment.";
-  $("buy-button").disabled=true;$("buy-button").textContent="Checking sale status…";
-  if(updateReverse)$("receive-amount").value="";
-  syncSlider();return;
- }
  try{
   const q=await quote(amount,token),base=BigInt(q.outputRaw),rewardPercent=BigInt(token.reward||0);
-  const eligible=minRewardRaw!==null&&minRewardRaw>0n&&base>=minRewardRaw&&rewardPercent>0n;
-  const rewardRaw=eligible?(base*rewardPercent)/100n:0n,totalRaw=base+rewardRaw,total=toUnits(totalRaw,saleDecimals),reward=toUnits(rewardRaw,saleDecimals);
+  const rewardState=calculatePurchaseReward(base,rewardPercent);
+  const {eligible,rewardRaw,totalRaw,misconfigured}=rewardState;
+  const total=toUnits(totalRaw,saleDecimals),reward=toUnits(rewardRaw,saleDecimals);
   if(seq!==estimateSeq||selected?.address.toLowerCase()!==token.address.toLowerCase()||$("pay-amount").value!==amount)return;
   if(updateReverse)$("receive-amount").value=total;
-  $("estimated-output").textContent=eligible?`${fmt(q.output)} + ${fmt(reward)} ${saleSymbol} reward`:`${fmt(q.output)} ${saleSymbol}`;
-  $("reward-estimate").textContent=eligible?`Eligible reward: +${fmt(reward)} ${saleSymbol} (${rewardPercent}% of the ${saleSymbol} purchase). Total estimated: ${fmt(total)} ${saleSymbol}.`:(minRewardRaw===null?"Reward threshold is not yet available. Reward eligibility will be calculated once the sale state refreshes.":(rewardPercent>0n&&minRewardRaw>0n?`Reward starts at ${fmt(toUnits(minRewardRaw,saleDecimals))} ${saleSymbol} purchased. Current purchase is below the threshold.`:"No reward is currently configured for this payment method."));
+  $("estimated-output").textContent=eligible&&!misconfigured?`${fmt(q.output)} + ${fmt(reward)} ${saleSymbol} reward`:`${fmt(q.output)} ${saleSymbol}`;
+  $("reward-estimate").textContent=misconfigured
+   ? "Purchase blocked: this payment method has no reward configured, but the on-chain minimum is met. The contract would reject the purchase. Ask the sale administrator to configure a reward or raise the minimum."
+   : eligible
+    ? `Eligible reward: +${fmt(reward)} ${saleSymbol} (${rewardPercent}% of the ${saleSymbol} purchase). Total estimated: ${fmt(total)} ${saleSymbol}.`
+    : rewardPercent>0n
+     ? `Reward starts at ${fmt(toUnits(minRewardRaw,saleDecimals))} ${saleSymbol} purchased. Current purchase is below the threshold.`
+     : `No reward is configured for this payment method. This purchase is below the reward threshold.`;
   const supported=wallet.account&&wallet.chainId===CONFIG.chainId,entry=balanceEntry(token),balanceReady=!!entry&&entry.raw!==null,withinBalance=balanceReady&&BigInt(q.paymentRaw)<=maxSpendableRaw(token),enoughInventory=totalRaw>0n&&totalRaw<=saleInventoryRaw;
-  $("buy-button").disabled=!supported||!balanceReady||!withinBalance||!enoughInventory||salePaused;
-  $("buy-button").textContent=!supported?"Switch network to buy":salePaused?"Sale is paused":!balanceReady?"Balance unavailable":!withinBalance?"Insufficient balance":!enoughInventory?"Insufficient sale inventory":`Buy ${saleSymbol}`;
+  $("buy-button").disabled=!supported||!balanceReady||!withinBalance||!enoughInventory||salePaused||misconfigured;
+  $("buy-button").textContent=misconfigured?"Reward configuration required":!supported?"Switch network to buy":salePaused?"Sale is paused":!balanceReady?"Balance unavailable":!withinBalance?"Insufficient balance":!enoughInventory?"Insufficient sale inventory":`Buy ${saleSymbol}`;
   syncSlider();
  }catch(e){if(seq!==estimateSeq||selected?.address.toLowerCase()!==token.address.toLowerCase()||$("pay-amount").value!==amount)return;$("estimated-output").textContent=e.message;$("reward-estimate").textContent="The estimate is unavailable.";$("buy-button").disabled=true;$("buy-button").textContent="Rate unavailable"}
 }
@@ -267,14 +286,8 @@ async function updateAllowanceUI(){
  const native=!!token&&isNativePaymentAddress(token.address);
  if(!token||native||!account||wallet.chainId!==CONFIG.chainId){row.classList.add("hidden");if($("approval-amount"))$("approval-amount").value="";return}
  row.classList.remove("hidden");$("approval-symbol").textContent=token.symbol;button.disabled=false;
- const readAllowance=async()=>BigInt(await allowance(token));
  try{
-  let approved;
-  try{approved=await readAllowance()}
-  catch(firstError){
-   await new Promise(r=>setTimeout(r,800));
-   approved=await readAllowance();
-  }
+  const approved=BigInt(await allowance(token));
   if(selected?.address.toLowerCase()!==token.address.toLowerCase()||wallet.account?.toLowerCase()!==account.toLowerCase()||wallet.chainId!==CONFIG.chainId)return;
   $("approval-status").textContent=`Current allowance: ${fmt(toUnits(approved,token.decimals))} ${token.symbol}. This approval is independent of the purchase amount.`;
   if(amount){
@@ -285,7 +298,7 @@ async function updateAllowanceUI(){
   if(selected?.address.toLowerCase()!==token.address.toLowerCase()||wallet.account?.toLowerCase()!==account.toLowerCase())return;
   $("approval-status").textContent="Current allowance could not be read. Approval can still be submitted; purchase remains disabled until allowance is verified.";
   if(amount){$("buy-button").disabled=true;$("buy-button").textContent="Check token approval"}
-  console.warn("Token approval status is unavailable after retry.",error);
+  console.warn("Token approval status is unavailable.",error);
  }
 }
 async function paymentInputChanged(){if(!selected)return;await updateEstimate(true);syncSlider();await updateAllowanceUI()}
@@ -294,7 +307,7 @@ async function receiveInputChanged(){
  if(!value||Number(value)<=0){$("pay-amount").value="";$("amount-slider").value="0";await updateEstimate(false);await updateAllowanceUI();return}
  try{
   const target=fromUnits(value,saleDecimals),pct=BigInt(selected.reward||0);let baseTarget=target;
-  if(pct>0n&&minRewardRaw!==null&&minRewardRaw>0n){const candidate=(target*100n)/(100n+pct);if(candidate>=minRewardRaw)baseTarget=candidate}
+  if(pct>0n){const candidate=(target*100n)/(100n+pct);if(candidate>=minRewardRaw)baseTarget=candidate}
   const baseAmount=toUnits(baseTarget,saleDecimals);$("pay-amount").value=paymentForSaleAmount(baseAmount,selected);
   await updateEstimate(false);syncSlider();await updateAllowanceUI();
  }catch(e){$("estimated-output").textContent=e.message;$("buy-button").disabled=true}
@@ -369,7 +382,7 @@ async function checkPaymentTokenDetails(){
  const address=$("payment-token-check").value,host=$("payment-token-info");if(!address){host.textContent="Select a payment token first.";return}
  const token=tokens.find(item=>item.address.toLowerCase()===address.toLowerCase());if(!token){host.textContent="This token is not currently accepted by the sale.";return}
  try{
-  const accepted=!!(await contract.methods.isPaymentToken(address).call());
+  const settings=await contract.methods.paymentTokens(address).call();const accepted=!!(settings.isAccepted??settings[0]);
   if(!accepted){host.textContent="This token is not currently accepted by the sale.";return}
   const rate=rawRateToFriendly(token.rate,token.decimals,saleDecimals),reward=Number(token.reward||0),raised=token.totalRaised?fmt(toUnits(token.totalRaised,token.decimals)):"Unavailable";
   host.replaceChildren();
@@ -389,10 +402,9 @@ async function buy(){
  try{
   if(!wallet.account||wallet.chainId!==CONFIG.chainId)throw new Error("Connect your wallet to Polygon Amoy first.");
   const token=selected,account=wallet.account;if(!token)throw new Error("Choose a payment method first.");
-  if(salePaused===null)throw new Error("Sale status is not yet available. Wait a moment and retry.");
-  if(saleInventoryRaw===null)throw new Error("Sale inventory is not yet available. Wait a moment and retry.");
-  const amount=$("pay-amount").value,q=await quote(amount,token),baseRaw=BigInt(q.outputRaw),pct=BigInt(token.reward||0),rewardRaw=(minRewardRaw!==null&&minRewardRaw>0n&&baseRaw>=minRewardRaw&&pct>0n)?baseRaw*pct/100n:0n,totalRaw=baseRaw+rewardRaw,totalOut=toUnits(totalRaw,saleDecimals);
+  const amount=$("pay-amount").value,q=await quote(amount,token),baseRaw=BigInt(q.outputRaw),pct=BigInt(token.reward||0),rewardState=calculatePurchaseReward(baseRaw,pct),rewardRaw=rewardState.rewardRaw,totalRaw=rewardState.totalRaw,totalOut=toUnits(totalRaw,saleDecimals);
   if(salePaused)throw new Error("The sale is currently paused.");
+  if(rewardState.misconfigured)throw new Error("This purchase meets the on-chain reward threshold, but this payment method has no reward configured. The contract would reject the purchase. Ask the sale administrator to configure a reward or raise the minimum.");
   if(totalRaw>saleInventoryRaw)throw new Error("The sale does not have enough tokens available for this purchase and its estimated reward.");
   if(BigInt(q.paymentRaw)>maxSpendableRaw(token))throw new Error("Insufficient balance after reserving native POL for gas.");
   const approved=isNativePaymentAddress(token.address)?null:BigInt(await allowance(token));
@@ -407,7 +419,7 @@ async function buy(){
   await showTxResult("Purchase confirmed",`You paid ${fmt(amount)} ${token.symbol}. Estimated purchase plus reward: ${fmt(totalOut)} ${saleSymbol}. The on-chain receipt is authoritative.`,receipt);
   $("pay-amount").value="";$("receive-amount").value="";$("amount-slider").value=0;await refreshSale();await refreshSaleWalletBalance();await refreshPaymentTokens();await updatePaymentState(true);
   if(analytics||document.querySelector(".nav-link.active")?.dataset.view==="overview")refreshAnalytics().catch(error=>console.warn("Analytics refresh failed after purchase.",error));
- }catch(e){await showTxFailure("Purchase not completed",e);toast(e.message||"Purchase failed.",true)}finally{await updateEstimate(false);await updateAllowanceUI()}
+ }catch(e){await showTxFailure("Purchase not completed",e);toast(readableError(e)||"Purchase failed.",true)}finally{await updateEstimate(false);await updateAllowanceUI()}
 }
 async function approveCurrent(){
  const button=$("approve-button");try{
@@ -428,7 +440,7 @@ async function approveCurrent(){
   recordUserActivity({tx:receipt.transactionHash,title:"Payment token approved",detail:`${unlimited?"Unlimited":fmt(amount)} ${token.symbol} allowance set for the sale`},account);
   await showTxResult("Approval confirmed",`${unlimited?"Unlimited":fmt(amount)} ${token.symbol} allowance is set for the sale contract.`,receipt);
   $("approval-amount").value="";await refreshPaymentTokens();await updatePaymentState(true);
- }catch(e){await showTxFailure("Approval not completed",e);toast(e.message||"Approval failed.",true)}finally{button.disabled=false;button.textContent="Approve allowance"}
+ }catch(e){await showTxFailure("Approval not completed",e);toast(readableError(e)||"Approval failed.",true)}finally{button.disabled=false;button.textContent="Approve allowance"}
 }
 function isEditableTarget(target){return !!target?.closest?.('input,textarea,select,[contenteditable="true"],[role="textbox"]')}
 function addressElementFromTarget(target){
@@ -533,8 +545,7 @@ async function boot(){
  try{
   await Promise.all([initRead(),walletBootstrap]);
   readReady=true;
-  try{await Promise.all([refreshSale(),refreshPaymentTokens()])}
-  catch(refreshError){console.warn("Initial data refresh failed; UI will continue with available data.",refreshError)}
+  await Promise.all([refreshSale(),refreshPaymentTokens()]);
   refreshOnChainActivity().then(()=>{lastEventPoll=Date.now()}).catch(error=>console.warn("Initial on-chain activity sync is temporarily unavailable.",error));
   if(wallet.account)await onWalletReady();else{networkUI();renderPaymentBalanceList()}
   // Analytics is deliberately non-blocking: it can scan years of events and must
@@ -556,10 +567,10 @@ async function boot(){
    await refreshSale();
    if(Date.now()-lastEventPoll>45000){await refreshOnChainActivity();lastEventPoll=Date.now()}
    if(Date.now()-lastPoll>90000){await refreshPaymentTokens(false,true);lastPoll=Date.now()}
-   if(wallet.account&&wallet.chainId===CONFIG.chainId){await checkOwnerRace();await updatePaymentState(true);await refreshSaleWalletBalance();if(wallet.isOwner&&Date.now()-lastAdminRefresh>90000){await refreshAdmin();lastAdminRefresh=Date.now()}}
+   if(wallet.account&&wallet.chainId===CONFIG.chainId){await updatePaymentState(true);await refreshSaleWalletBalance();if(wallet.isOwner&&Date.now()-lastAdminRefresh>90000){await refreshAdmin();lastAdminRefresh=Date.now()}}
   }catch(error){console.warn("Background refresh failed.",error)}
   finally{refreshing=false;if(refreshQueued){refreshQueued=false;window.dispatchEvent(new Event("grand-sale-refresh"))}}
  },CONFIG.pollMs);
- document.addEventListener("visibilitychange",()=>{if(!document.hidden&&readReady){refreshSale().catch(e=>console.warn(e));refreshOnChainActivity().catch(e=>console.warn("Activity sync failed.",e));if(wallet.account&&wallet.chainId===CONFIG.chainId){checkOwnerRace().catch(e=>console.warn(e));updatePaymentState(true).catch(e=>console.warn(e));refreshSaleWalletBalance().catch(e=>console.warn(e))}if(analytics&&document.querySelector(".nav-link.active")?.dataset.view==="overview")refreshAnalytics().catch(e=>console.warn(e))}});
+ document.addEventListener("visibilitychange",()=>{if(!document.hidden&&readReady){refreshSale().catch(e=>console.warn(e));refreshOnChainActivity().catch(e=>console.warn("Activity sync failed.",e));if(wallet.account&&wallet.chainId===CONFIG.chainId){updatePaymentState(true).catch(e=>console.warn(e));refreshSaleWalletBalance().catch(e=>console.warn(e))}if(analytics&&document.querySelector(".nav-link.active")?.dataset.view==="overview")refreshAnalytics().catch(e=>console.warn(e))}});
 }
 boot();

@@ -24,7 +24,7 @@ function eventLabel(name,v){
   MinBuyToRewardSet:["Reward threshold updated",`Minimum purchase set to ${v.minBuyToReward} raw sale-token units.`],MinBuyToRewardRemoved:["Reward threshold removed","The minimum purchase threshold was removed."],
   TokenPurchased:["Token purchased",`${who} purchased ${v.tokenAmount} raw sale-token units.`],RewardGranted:["Purchase reward granted",`${who} received ${v.rewardAmount} raw reward units.`],
   NotEligible:["Reward not applicable",`${who} did not meet the reward eligibility threshold.`],FundsSecured:["Payment secured",`${v.paymentAmount} raw payment units secured for ${who}.`],
-  Withdrawn:["Treasury withdrawal",`${v.amount} raw units of ${v.token} withdrawn by ${v.owner}.`],Paused:["Sale paused",`Sale paused by ${who}.`],Unpaused:["Sale resumed",`Sale resumed by ${who}.`],Approved:["Contract token approval",`${v.approver} approved ${v.amount} raw units of ${v.paymentToken}.`]
+  Withdrawn:["Treasury withdrawal",`${v.amount} raw units of ${v.token} withdrawn by ${v.owner}.`],Paused:["Sale paused",`Sale paused by ${who}.`],Unpaused:["Sale resumed",`Sale resumed by ${who}.`],Approved:["GrandSale Approved event",`The GrandSale contract emitted Approved with approver ${v.approver}, payment token ${v.paymentToken}, and amount ${v.amount} raw units. This is a GrandSale contract event, not an ERC-20 Approval event.`]
  };
  return map[name]||[name,`${who||a||"Contract"} · ${name}`];
 }
