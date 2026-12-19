@@ -14,8 +14,6 @@ export async function connectWallet(){
 }
 export async function changeWallet(){
  if(!window.ethereum)throw new Error("No injected wallet was found.");
- // MetaMask owns account selection. Re-requesting eth_accounts permission opens
- // its account chooser; the dApp must never attempt to select or derive accounts.
  try{await window.ethereum.request({method:"wallet_requestPermissions",params:[{eth_accounts:{}}]})}
  catch(error){if(error.code!==-32601)throw error;await window.ethereum.request({method:"eth_requestAccounts"})}
  const accounts=await window.ethereum.request({method:"eth_accounts"});if(!accounts?.length)throw new Error("No wallet account was selected. Choose an account in your wallet and retry.");
@@ -32,7 +30,6 @@ export async function switchToSaleNetwork(){
  catch(error){
   if(error.code!==4902)throw error;
   await addSaleNetwork();
-  // Adding a chain does not guarantee that the wallet switched to it.
   await window.ethereum.request({method:"wallet_switchEthereumChain",params:[{chainId:CONFIG.chainHex}]});
  }
  const actual=Number(await window.ethereum.request({method:"eth_chainId"}));
@@ -40,9 +37,12 @@ export async function switchToSaleNetwork(){
  wallet.chainId=actual;wallet.web3=new Web3(window.ethereum);return true;
 }
 export async function verifyOwner(){
- wallet.isOwner=false;if(!wallet.account||wallet.chainId!==CONFIG.chainId||!contract)return false;
- try{const owner=await contract.methods.owner().call();wallet.isOwner=owner.toLowerCase()===wallet.account.toLowerCase()}catch{wallet.isOwner=false}
- return wallet.isOwner;
+ let result=false;
+ if(wallet.account&&wallet.chainId===CONFIG.chainId&&contract){
+  try{const owner=await contract.methods.owner().call();result=owner.toLowerCase()===wallet.account.toLowerCase()}catch{result=false}
+ }
+ wallet.isOwner=result;
+ return result;
 }
 export function resetWallet(){wallet.account=null;wallet.chainId=null;wallet.isOwner=false;wallet.web3=null}
 export function bindWalletEvents(onChange){
@@ -75,14 +75,16 @@ export async function allowance(token){
 export async function approve(token,amount){
  if(isNativePaymentAddress(token.address))throw new Error("Native POL does not require ERC-20 approval.");
  if(!wallet.account||wallet.chainId!==CONFIG.chainId||!wallet.web3)throw new Error("Connect your wallet to Polygon Amoy before approving tokens.");
- const instance=tokenContract(token.address,wallet.web3),method=instance.methods.approve(CONFIG.contract,amount.toString());
- try{return await sendWalletTransaction(method,{from:wallet.account,web3:wallet.web3,expectedChainId:wallet.chainId})}
+ const instance=tokenContract(token.address,wallet.web3);
+ const sendOptions={from:wallet.account,web3:wallet.web3,expectedChainId:wallet.chainId,fallbackGas:150000};
+ const sendApprove=value=>sendWalletTransaction(instance.methods.approve(CONFIG.contract,value.toString()),sendOptions);
+ try{return await sendApprove(amount)}
  catch(error){
   const message=String(error?.message||"");
   if(!/non.?zero.{0,30}allowance|allowance.{0,30}non.?zero|zero first|must reset/i.test(message))throw error;
   const current=BigInt(await instance.methods.allowance(wallet.account,CONFIG.contract).call());
   if(current===0n)throw error;
-  await sendWalletTransaction(instance.methods.approve(CONFIG.contract,"0"),{from:wallet.account,web3:wallet.web3,expectedChainId:wallet.chainId});
-  return sendWalletTransaction(method,{from:wallet.account,web3:wallet.web3,expectedChainId:wallet.chainId});
+  await sendApprove(0n);
+  return sendApprove(amount);
  }
 }
