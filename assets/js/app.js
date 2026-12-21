@@ -156,19 +156,36 @@ async function sendSaleTokens(){
  finally{button.disabled=false;button.textContent=original}
 }
 function renderPaymentTokenDropdowns(){
+ const labelFor=t=>t.native?"POL · Native payment":`${t.symbol||"Unknown token"} · ${t.name||short(t.address)}`;
+ const confirmed=t=>t.acceptedKnown===true&&t.accepted===true;
+ const rejected=t=>t.acceptedKnown===true&&t.accepted===false;
+ const complete=t=>Number.isInteger(t.decimals)&&!!t.symbol&&t.rate!==null&&t.rate!==undefined&&BigInt(String(t.rate||0))>0n;
+ const restore=(select,value)=>{if(value&&[...select.options].some(o=>o.value.toLowerCase()===String(value).toLowerCase()))select.value=value};
+ // All payment-token selectors share one source of truth. The known list is rendered
+ // immediately; contract state only changes the status/availability of each entry.
  const sel=$("payment-token"),prior=sel.value||selected?.address;
- sel.replaceChildren(new Option("Checking known payment methods…",""));
+ sel.replaceChildren(new Option(knownAssets.length?"Select payment method":"No known payment methods",""));
  for(const t of knownAssets){
-  const confirmed=t.acceptedKnown===true&&t.accepted===true;
-  const rejected=t.acceptedKnown===true&&t.accepted===false;
-  const complete=Number.isInteger(t.decimals)&&!!t.symbol&&t.rate!==null&&t.rate!==undefined&&BigInt(String(t.rate||0))>0n;
-  const label=t.native?"POL · Native payment":`${t.symbol||"Unknown token"} · ${t.name||short(t.address)}`;
-  const status=confirmed?(complete?"":" · Configuration incomplete"):rejected?" · Not accepted by sale":" · Checking contract";
-  const option=new Option(label+status,t.address);option.disabled=!confirmed||!complete;sel.add(option);
+  const verified=confirmed(t),ready=verified&&complete(t);
+  const status=ready?"":verified?" · Configuration incomplete":rejected(t)?" · Not accepted by sale":" · Checking contract";
+  const option=new Option(labelFor(t)+status,t.address);
+  option.disabled=!ready;
+  sel.add(option);
  }
- if(prior&&[...sel.options].some(o=>o.value.toLowerCase()===String(prior).toLowerCase()))sel.value=prior;
+ restore(sel,prior);
  const check=$("payment-token-check"),checkPrior=check?.value;
- if(check){check.replaceChildren(new Option("Select payment token",""));for(const t of knownAssets){const label=t.native?"POL · Native payment":`${t.symbol||"Unknown token"} · ${t.name||short(t.address)}`;const status=t.acceptedKnown?(t.accepted?" · Accepted":" · Not accepted"):" · Awaiting verification";check.add(new Option(label+status,t.address))}if([...check.options].some(o=>o.value.toLowerCase()===String(checkPrior||"").toLowerCase()))check.value=checkPrior}
+ if(check){check.replaceChildren(new Option("Select payment token",""));for(const t of knownAssets){const status=confirmed(t)?" · Accepted":rejected(t)?" · Not accepted":" · Awaiting verification";check.add(new Option(labelFor(t)+status,t.address))}restore(check,checkPrior)}
+ // Populate owner selectors from the same known-address list even before the
+ // owner view is opened. Unverified/rejected addresses remain non-actionable.
+ for(const id of ["rate-token","reward-token","remove-payment-token"]){
+  const select=$(id);if(!select)continue;const previous=select.value;
+  select.replaceChildren(new Option("Select payment token",""));
+  for(const t of knownAssets){
+   const verified=confirmed(t),status=verified?" · Accepted":rejected(t)?" · Not accepted":" · Checking contract";
+   const option=new Option(labelFor(t)+status,t.address);option.disabled=!verified;select.add(option);
+  }
+  restore(select,previous);
+ }
 }
 async function refreshPaymentTokens(force=false,includeHistory=false){
  const previous=$("payment-token").value||selected?.address,fetched=await getKnownPaymentAssets(force,includeHistory),freshByAddress=new Map(fetched.map(t=>[t.address.toLowerCase(),t])),merged=new Map();
