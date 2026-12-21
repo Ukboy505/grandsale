@@ -16,7 +16,8 @@ export const CONFIG = Object.freeze({
   native: "0x0000000000000000000000000000000000000000",
   nativeSystemToken: "0x0000000000000000000000000000000000001010",
   candidates: [
-    {address:"0x0000000000000000000000000000000000001010",symbol:"POL",name:"Polygon Ecosystem Token",decimals:null},
+    {address:"0x0000000000000000000000000000000000000000",symbol:"POL",name:"Native POL",decimals:18},
+    {address:"0x0000000000000000000000000000000000001010",symbol:null,name:"POL system-token contract",decimals:null},
     {address:"0x108a44bd8dcffd4e22024715b8b5e03943a6380b",symbol:"TEST2",name:"TEST2 payment token",decimals:null},
     {address:"0x4e52bca64a88ac1f13b65b923216649c678cb405",symbol:"TEST3",name:"TEST3 payment token",decimals:null},
     {address:"0x12ef3cc11847c308baaf7cb19b9a69d25e496dae",symbol:"NEWTEST",name:"NEWTEST payment token",decimals:null}
@@ -629,5 +630,5 @@ export const ERC20_ABI = [
 ];
 export function isNativePaymentAddress(address) {
   const value = String(address || "").toLowerCase();
-  return value === CONFIG.native.toLowerCase() || value === CONFIG.nativeSystemToken.toLowerCase();
+  return value === CONFIG.native.toLowerCase();
 }

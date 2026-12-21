@@ -165,12 +165,16 @@ async function refreshPaymentTokens(force=false,includeHistory=false){
  }
  for(const [key,fresh] of freshByAddress){if(merged.has(key))continue;const failures=(fresh.metadataError||fresh.stateFailures?.length)?1:0;merged.set(key,{...fresh,fetchFailures:failures});tokenReadFailures.set(key,failures)}
  const nativeAddress=CONFIG.native.toLowerCase(),byAddress=[...merged.values()].sort((a,b)=>Number(b.address.toLowerCase()===nativeAddress)-Number(a.address.toLowerCase()===nativeAddress));
- const seenAddresses=new Set();knownAssets=[];for(const token of byAddress){const address=token.address.toLowerCase();if(token.internalOnly||address===nativeAddress||seenAddresses.has(address))continue;seenAddresses.add(address);knownAssets.push(token)}
- tokens=knownAssets.filter(t=>t.address.toLowerCase()!==CONFIG.native.toLowerCase()&&t.address.toLowerCase()!==String(saleTokenAddress||"").toLowerCase()&&t.accepted===true&&Number.isInteger(t.decimals)&&!!t.symbol&&t.rate!==null&&t.rate!==undefined&&t.reward!==null&&t.reward!==undefined);
- const sel=$("payment-token");sel.replaceChildren();for(const t of tokens)sel.add(new Option(`${t.symbol} · ${t.name}`,t.address));
- const checkSelect=$("payment-token-check"),checkPrior=checkSelect?.value;if(checkSelect){checkSelect.replaceChildren(new Option("Select payment token",""));for(const t of tokens)checkSelect.add(new Option(`${t.symbol} · ${t.name}`,t.address));if(tokens.some(t=>t.address.toLowerCase()===String(checkPrior||"").toLowerCase()))checkSelect.value=checkPrior}
- selected=tokens.find(t=>t.address.toLowerCase()===String(previous||"").toLowerCase())||tokens[0]||null;if(selected)sel.value=selected.address;
- if(!selected){sel.add(new Option("No payment methods currently available",""));$("pay-amount").value="";$("receive-amount").value="";$("allowance-row").classList.add("hidden");$("buy-button").disabled=true;$("buy-button").textContent="No payment methods available";await updateEstimate(false);renderPaymentBalanceList();return}
+ const seenAddresses=new Set();knownAssets=[];for(const token of byAddress){const address=token.address.toLowerCase();if(token.internalOnly||seenAddresses.has(address))continue;seenAddresses.add(address);knownAssets.push(token)}
+ // Acceptance comes from the public mapping. Keep every confirmed accepted entry visible;
+ // missing token metadata/configuration must not make a real payment method disappear.
+ tokens=knownAssets.filter(t=>t.address.toLowerCase()!==String(saleTokenAddress||"").toLowerCase()&&t.acceptedKnown===true&&t.accepted===true);
+ const readyTokens=tokens.filter(t=>Number.isInteger(t.decimals)&&!!t.symbol&&t.rate!==null&&t.rate!==undefined&&BigInt(String(t.rate||0))>0n);
+ const sel=$("payment-token");sel.replaceChildren();
+ for(const t of tokens){const ready=readyTokens.includes(t),label=t.native?"POL · Native payment":`${t.symbol||"Unknown token"} · ${t.name||short(t.address)}`;const option=new Option(ready?label:`${label} · ${t.metadataError||"Token configuration incomplete"}`,t.address);option.disabled=!ready;sel.add(option)}
+ const checkSelect=$("payment-token-check"),checkPrior=checkSelect?.value;if(checkSelect){checkSelect.replaceChildren(new Option("Select payment token",""));for(const t of tokens){const label=t.native?"POL · Native payment":`${t.symbol||"Unknown token"} · ${t.name||short(t.address)}`;checkSelect.add(new Option(label,t.address))}if(tokens.some(t=>t.address.toLowerCase()===String(checkPrior||"").toLowerCase()))checkSelect.value=checkPrior}
+ selected=readyTokens.find(t=>t.address.toLowerCase()===String(previous||"").toLowerCase())||readyTokens[0]||null;if(selected)sel.value=selected.address;
+ if(!selected){sel.add(new Option(tokens.length?"Accepted tokens need configuration":"No accepted payment methods found",""));$("pay-amount").value="";$("receive-amount").value="";$("allowance-row").classList.add("hidden");$("buy-button").disabled=true;$("buy-button").textContent=tokens.length?"Payment token configuration incomplete":"No payment methods available";await updateEstimate(false);renderPaymentBalanceList();return}
  if(previous&&previous.toLowerCase()!==selected.address.toLowerCase()){$("pay-amount").value="";$("receive-amount").value="";$("amount-slider").value="0"}
  $("pay-symbol").textContent=selected.symbol;$("receive-symbol").textContent=saleSymbol;await updateEstimate(false);renderPaymentBalanceList();
 }
@@ -545,7 +549,7 @@ async function boot(){
  try{
   await Promise.all([initRead(),walletBootstrap]);
   readReady=true;
-  await Promise.all([refreshSale(),refreshPaymentTokens()]);
+  await Promise.all([refreshSale(),refreshPaymentTokens(false,true)]);
   refreshOnChainActivity().then(()=>{lastEventPoll=Date.now()}).catch(error=>console.warn("Initial on-chain activity sync is temporarily unavailable.",error));
   if(wallet.account)await onWalletReady();else{networkUI();renderPaymentBalanceList()}
   // Analytics is deliberately non-blocking: it can scan years of events and must

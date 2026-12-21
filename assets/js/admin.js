@@ -1,14 +1,14 @@
 import {CONFIG} from "./config.js";
-import {contract,tokenContract,readWeb3,saleTokenAddress,saleDecimals,saleSymbol,toUnits,fromUnits,writeContract,getTokenDecimals} from "./contract.js";
+import {contract,tokenContract,readWeb3,saleTokenAddress,saleDecimals,saleSymbol,fromUnits,fmt,writeContract,getTokenDecimals} from "./contract.js";
 import {wallet} from "./wallet.js";
 import {sendWalletTransaction} from "./transactions.js";
 import {friendlyRateToRaw,rawRateToFriendly} from "./purchases.js";
 export async function adminCall(method,...args){
  if(!wallet.account||!wallet.web3||wallet.chainId!==CONFIG.chainId)throw new Error("Connect the owner wallet to Polygon Amoy first.");
- const currentOwner=await contract.methods.owner().call();
+ const currentOwner=await writeContract(wallet.web3).methods.owner().call({from:wallet.account});
  if(currentOwner.toLowerCase()!==wallet.account.toLowerCase()){wallet.isOwner=false;window.dispatchEvent(new Event("grand-sale-owner-invalidated"));throw new Error("This wallet is no longer the sale owner. Owner access has been closed.")}
  wallet.isOwner=true;
- return sendWalletTransaction(writeContract(wallet.web3).methods[method](...args),{from:wallet.account,web3:wallet.web3,expectedChainId:wallet.chainId});
+ return sendWalletTransaction(writeContract(wallet.web3).methods[method](...args),{from:wallet.account,to:CONFIG.contract,web3:wallet.web3,expectedChainId:wallet.chainId});
 }
 function option(value,label){const o=document.createElement("option");o.value=value;o.textContent=label;return o}
 function byAddress(items,address){return items.find(x=>x.address.toLowerCase()===String(address||"").toLowerCase())}
@@ -16,7 +16,7 @@ async function settledInBatches(items,size,worker){const results=[];for(let i=0;
 export async function populateAdmin(tokens,knownAssets=tokens){
  const list=document.getElementById("admin-payment-list");list.replaceChildren();
  if(!tokens.length){const empty=document.createElement("div");empty.className="empty-state";empty.textContent="No accepted payment tokens found.";list.append(empty)}
- for(const token of tokens){const row=document.createElement("div"),name=document.createElement("span"),address=document.createElement("code");row.className="admin-item";name.textContent=`${token.symbol} · ${token.name}`;address.textContent=token.address;address.dataset.copyAddress=token.address;address.title="Double-click or press and hold for 2 seconds to copy";row.append(name,address);list.append(row)}
+ for(const token of tokens){const row=document.createElement("div"),name=document.createElement("span"),address=document.createElement("code");row.className="admin-item";name.textContent=`${token.symbol||"Unknown token"} · ${token.name||"Metadata unavailable"}`;address.textContent=token.address;address.dataset.copyAddress=token.address;address.title="Double-click or press and hold for 2 seconds to copy";row.append(name,address);list.append(row)}
  const selects={"rate-token":tokens,"reward-token":tokens,"remove-payment-token":tokens};
  for(const [id,items] of Object.entries(selects)){
   const select=document.getElementById(id),prior=select.value;select.replaceChildren(option("","Select payment token"));
@@ -29,13 +29,14 @@ export async function populateAdmin(tokens,knownAssets=tokens){
  document.getElementById("admin-paused").textContent=paused?"Sale is paused":"Sale is active";
  document.getElementById("pause-button").classList.toggle("hidden",paused);
  document.getElementById("unpause-button").classList.toggle("hidden",!paused);
- document.getElementById("min-buy-hint").textContent=min===null?"Current minimum is unavailable on this contract version.":`Current minimum: ${Number(toUnits(min,saleDecimals)).toLocaleString()} ${saleSymbol}`;
+ document.getElementById("min-buy-hint").textContent=min===null?"Current minimum is unavailable on this contract version.":`Current minimum: ${fmt(min,saleDecimals)} ${saleSymbol}`;
  await updateRateHint(tokens);updateRewardHint(tokens);
  await populateWithdraw(tokens,knownAssets);
 }
 async function updateRateHint(tokens){
  const address=document.getElementById("rate-token").value,t=byAddress(tokens,address);
  if(!t){document.getElementById("rate-current").textContent="Choose a payment token to view its current rate.";return}
+ if(!Number.isInteger(t.decimals)||t.rate===null||t.rate===undefined){document.getElementById("rate-current").textContent="Token decimals or rate are temporarily unavailable. Refresh token data before editing this rate.";return}
  const friendly=rawRateToFriendly(t.rate,t.decimals,saleDecimals);
  document.getElementById("rate-current").textContent=`Current rate: ${friendly} ${saleSymbol} per 1 ${t.symbol}`;
  if(document.activeElement!==document.getElementById("rate-value"))document.getElementById("rate-value").value=friendly;
@@ -48,7 +49,7 @@ function updateRewardHint(tokens){
 async function populateWithdraw(tokens,knownAssets){
  const select=document.getElementById("withdraw-token"),prior=select.value;
  select.replaceChildren(option("","Select asset to withdraw"));
- const assets=[{address:CONFIG.native,symbol:"POL",name:"Native POL balance",decimals:CONFIG.nativeDecimals,native:true},...knownAssets.filter(t=>!t.internalOnly&&t.address.toLowerCase()!==CONFIG.nativeSystemToken.toLowerCase()),{address:saleTokenAddress,symbol:saleSymbol,name:"Sale token",decimals:saleDecimals}];
+ const assets=[{address:CONFIG.native,symbol:"POL",name:"Native POL balance",decimals:CONFIG.nativeDecimals,native:true},...knownAssets.filter(t=>!t.internalOnly),{address:saleTokenAddress,symbol:saleSymbol,name:"Sale token",decimals:saleDecimals}];
  const unique=[...new Map(assets.map(a=>[a.address.toLowerCase(),a])).values()];
  const balances=await settledInBatches(unique,4,async asset=>{
   const raw=asset.native?await readWeb3.eth.getBalance(CONFIG.contract):await tokenContract(asset.address).methods.balanceOf(CONFIG.contract).call();
@@ -57,7 +58,8 @@ async function populateWithdraw(tokens,knownAssets){
  for(const result of balances){
   if(result.status!=="fulfilled"){console.warn("A treasury asset balance could not be read.",result.reason);continue}
   const {asset,raw}=result.value;if(BigInt(raw)<=0n)continue;
-  select.append(option(asset.address,`${asset.symbol} · ${Number(toUnits(raw,asset.decimals)).toLocaleString(undefined,{maximumSignificantDigits:3})} available`));
+  if(!Number.isInteger(asset.decimals)||asset.decimals<0||asset.decimals>36)continue;
+  select.append(option(asset.address,`${asset.symbol||"Unknown token"} · ${fmt(raw,asset.decimals)} available`));
  }
  if([...select.options].some(o=>o.value.toLowerCase()===String(prior).toLowerCase()))select.value=prior;
 }
@@ -68,7 +70,7 @@ export function bindAdmin(refresh,tokensGetter,allAssetsGetter=tokensGetter){
    const values=await args();if(!values)return;
    const labels={pause:"Pause the sale",unpause:"Resume the sale",addPaymentToken:"Add payment token",removePaymentToken:"Remove payment token",setRate:"Update payment rate",removeRate:"Remove payment rate",setMinBuyToReward:"Set reward minimum",removeMinBuyToReward:"Remove reward minimum",setReward:"Set purchase reward",removeReward:"Remove purchase reward",withdraw:"Withdraw treasury assets"};
    const feeLabel="Your wallet will estimate and display the network fee before you sign.";
-   const descriptions={pause:"Temporarily stop token purchases. Existing balances and owner controls remain available.",unpause:"Resume token purchases for users.",addPaymentToken:"Register this ERC-20 token as an accepted payment method. The token must be deployed on Polygon Amoy.",removePaymentToken:"Remove this token from the sale's accepted payment methods. This does not transfer or burn tokens.",setRate:"Change how many sale tokens users receive for each unit of this payment token.",removeRate:"Remove the configured exchange rate for this payment token.",setMinBuyToReward:"Set the minimum sale-token purchase amount required for reward eligibility.",removeMinBuyToReward:"Disable the minimum-purchase threshold used for reward eligibility.",setReward:"Set the reward percentage granted for eligible purchases made with this payment token.",removeReward:"Remove the reward percentage for this payment token.",withdraw:"Transfer the selected asset from the sale contract treasury to the owner wallet."};
+   const descriptions={pause:"Temporarily stop token purchases. Existing balances and owner controls remain available.",unpause:"Resume token purchases for users.",addPaymentToken:"Submit this address to the GrandSale contract for payment-token registration. Native POL (zero address) and the 0x…1010 system-token address are independent entries; the contract decides whether registration succeeds.",removePaymentToken:"Remove this token from the sale's accepted payment methods. This does not transfer or burn tokens.",setRate:"Change how many sale tokens users receive for each unit of this payment token.",removeRate:"Remove the configured exchange rate for this payment token.",setMinBuyToReward:"Set the minimum sale-token purchase amount required for reward eligibility.",removeMinBuyToReward:"Disable the minimum-purchase threshold used for reward eligibility.",setReward:"Set the reward percentage granted for eligible purchases made with this payment token.",removeReward:"Remove the reward percentage for this payment token.",withdraw:"Transfer the selected asset from the sale contract treasury to the owner wallet."};
    const addressValue=values.find(value=>typeof value==="string"&&/^0x[a-fA-F0-9]{40}$/.test(value));
    const detailRows=[["Action",labels[method]||method]];
    if(addressValue)detailRows.push(["Payment token / asset",addressValue]);
@@ -76,7 +78,7 @@ export function bindAdmin(refresh,tokensGetter,allAssetsGetter=tokensGetter){
    if(method==="setReward")detailRows.push(["Reward percentage",`${values[1]}%`]);
    if(method==="setMinBuyToReward")detailRows.push(["Minimum purchase (raw sale-token units)",String(values[0])]);
    if(method==="withdraw")detailRows.push(["Withdrawal amount (raw units)",String(values[1])]);
-   if(method==="addPaymentToken")detailRows.push(["Registration", "Token contract verified on Polygon Amoy"]);
+   if(method==="addPaymentToken")detailRows.push(["Registration", "Address will be submitted to the deployed GrandSale contract; its on-chain result is authoritative."]);
    detailRows.push(["Sale contract",CONFIG.contract],["Network fee",feeLabel],["Network",`${CONFIG.chainName} · ${CONFIG.chainId}`]);
    const accepted=await window.grandSalePreview({title:`Review: ${labels[method]||method}`,message:descriptions[method]||"Review this owner action. The wallet will show the final transaction request and network fee before signing.",details:detailRows,confirmLabel:"Continue to wallet"});
    if(!accepted)return;
@@ -88,8 +90,8 @@ export function bindAdmin(refresh,tokensGetter,allAssetsGetter=tokensGetter){
   finally{button.disabled=false;button.textContent=original}
  });
  bind("pause-button","pause",()=>[]);bind("unpause-button","unpause",()=>[]);
- bind("add-payment","addPaymentToken",async()=>{const address=document.getElementById("new-payment").value.trim();if(!Web3.utils.isAddress(address)||address.toLowerCase()===CONFIG.native.toLowerCase()||address.toLowerCase()===saleTokenAddress.toLowerCase())throw new Error("Enter a valid payment-token address.");const nativePol=address.toLowerCase()===CONFIG.nativeSystemToken.toLowerCase();if(!nativePol){const code=await readWeb3.eth.getCode(address);if(!code||code==="0x"||code==="0x0")throw new Error("No token contract was found at that address on Polygon Amoy.");await getTokenDecimals(address,readWeb3,{force:true});}return [address]},async()=>{
-  const address=document.getElementById("new-payment").value.trim();try{const saved=JSON.parse(localStorage.getItem("grandsale.paymentTokens")||"[]");if(!Array.isArray(saved))throw new Error("Invalid saved token list");if(!saved.some(x=>String(x).toLowerCase()===address.toLowerCase()))saved.push(address);localStorage.setItem("grandsale.paymentTokens",JSON.stringify(saved))}catch{}
+ bind("add-payment","addPaymentToken",()=>{const input=document.getElementById("new-payment").value.trim();const address=/^(native|pol)$/i.test(input)?CONFIG.native:input;if(!Web3.utils.isAddress(address))throw new Error("Enter a valid payment-token address, or use NATIVE for the zero-address POL entry.");if(address.toLowerCase()===saleTokenAddress.toLowerCase())throw new Error("The sale token cannot be registered as its own payment token.");return [address]},async()=>{
+  const input=document.getElementById("new-payment").value.trim(),address=/^(native|pol)$/i.test(input)?CONFIG.native:input;try{const saved=JSON.parse(localStorage.getItem("grandsale.paymentTokens")||"[]");if(!Array.isArray(saved))throw new Error("Invalid saved token list");if(!saved.some(x=>String(x).toLowerCase()===address.toLowerCase()))saved.push(address);localStorage.setItem("grandsale.paymentTokens",JSON.stringify(saved))}catch{}
  });
  bind("remove-payment","removePaymentToken",()=>{const address=document.getElementById("remove-payment-token").value;if(!address)throw new Error("Select a payment token to remove.");return [address]});
  bind("set-rate","setRate",()=>{const address=document.getElementById("rate-token").value,token=byAddress(tokensGetter(),address);if(!token)throw new Error("Select a payment token.");return [address,friendlyRateToRaw(document.getElementById("rate-value").value,token.decimals,saleDecimals)]});

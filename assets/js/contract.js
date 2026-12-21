@@ -87,33 +87,43 @@ function readRemembered(){
 }
 async function discoverTokenAddresses(force=false,includeHistory=true){
   const remembered=readRemembered();
-  if(includeHistory&&discoveredTokenAddresses===null&&!force){
-    try{const cached=JSON.parse(localStorage.getItem("grandsale.discoveredPaymentTokens")||"null");if(Array.isArray(cached))discoveredTokenAddresses=cached.filter(a=>typeof a==="string"&&Web3.utils.isAddress(a))}catch{}
-    if(discoveredTokenAddresses!==null)discoveredTokenAt=Date.now();
-  }
-  if(includeHistory&&(discoveredTokenAddresses===null||force||Date.now()-discoveredTokenAt>300000)){
-    if(!discoveryPromise){
-      discoveryPromise=(async()=>{
-        try{
-          const receipt=await readWeb3.eth.getTransactionReceipt(CONFIG.deploymentTx);
-          if(!receipt)throw new Error("Deployment receipt is unavailable; historical token discovery was deferred.");
-          const start=Number(receipt.blockNumber),latest=Number(await readWeb3.eth.getBlockNumber()),events=[];
-          let cursor=start,span=2000;
-          while(cursor<=latest){
-            const end=Math.min(latest,cursor+span-1);
-            try{events.push(...await contract.getPastEvents("PaymentTokenAdded",{fromBlock:cursor,toBlock:end}));cursor=end+1}
-            catch(error){if(span>250){span=Math.max(250,Math.floor(span/2));continue}throw error}
-          }
-          discoveredTokenAddresses=events.map(e=>e.returnValues.paymentToken).filter(a=>typeof a==="string"&&Web3.utils.isAddress(a));
-          try{localStorage.setItem("grandsale.discoveredPaymentTokens",JSON.stringify(discoveredTokenAddresses))}catch{}
-        }catch(e){discoveredTokenAddresses=discoveredTokenAddresses||[];console.warn("Payment-token history is temporarily unavailable; using known token addresses.",e.message)}
-        discoveredTokenAt=Date.now();
-      })().finally(()=>{discoveryPromise=null});
+  // The native payment entry is a real mapping key: address(0). Always query it.
+  const candidates=[CONFIG.native,...(CONFIG.candidates||[]).map(x=>x.address),...remembered];
+  if(includeHistory){
+    if(discoveredTokenAddresses===null){
+      try{const cached=JSON.parse(localStorage.getItem("grandsale.discoveredPaymentTokens")||"null");if(Array.isArray(cached))discoveredTokenAddresses=cached.filter(a=>typeof a==="string"&&Web3.utils.isAddress(a))}catch{}
     }
-    await discoveryPromise;
+    if(discoveredTokenAddresses===null||force||Date.now()-discoveredTokenAt>300000){
+      if(!discoveryPromise){
+        discoveryPromise=(async()=>{
+          try{
+            const receipt=await readWeb3.eth.getTransactionReceipt(CONFIG.deploymentTx);
+            if(!receipt)throw new Error("Deployment receipt is unavailable; event discovery cannot yet be verified.");
+            const start=Number(receipt.blockNumber),latest=Number(await readWeb3.eth.getBlockNumber()),events=[];
+            let cursor=start,span=Math.max(100,Math.min(2000,Number(CONFIG.analyticsChunk)||2000));
+            while(cursor<=latest){
+              const end=Math.min(latest,cursor+span-1);
+              try{events.push(...await contract.getPastEvents("PaymentTokenAdded",{fromBlock:cursor,toBlock:end}));cursor=end+1;span=Math.min(2000,span*2)}
+              catch(error){if(span>100){span=Math.max(100,Math.floor(span/2));continue}throw error}
+            }
+            const added=events.map(e=>e.returnValues?.paymentToken).filter(a=>typeof a==="string"&&Web3.utils.isAddress(a));
+            // Removed tokens remain candidates so their current mapping state can be read (and later re-added).
+            const removed=await (async()=>{try{const logs=await contract.getPastEvents("PaymentTokenRemoved",{fromBlock:start,toBlock:latest});return logs.map(e=>e.returnValues?.paymentToken).filter(a=>typeof a==="string"&&Web3.utils.isAddress(a))}catch{return []}})();
+            discoveredTokenAddresses=[...new Set([...added,...removed].map(a=>a.toLowerCase()))];
+            try{localStorage.setItem("grandsale.discoveredPaymentTokens",JSON.stringify(discoveredTokenAddresses))}catch{}
+          }catch(error){
+            // Keep the last successful discovery snapshot; never replace it with an empty list on RPC failure.
+            console.warn("Payment-token event discovery is temporarily unavailable; retaining known candidates.",error.message);
+            if(discoveredTokenAddresses===null)discoveredTokenAddresses=[];
+          }
+          discoveredTokenAt=Date.now();
+        })().finally(()=>{discoveryPromise=null});
+      }
+      await discoveryPromise;
+    }
   }
-  const discovered=includeHistory?(discoveredTokenAddresses||[]):(discoveredTokenAddresses||[]);
-  return [...new Set([...CONFIG.candidates.map(x=>x.address),...remembered,...discovered].filter(a=>Web3.utils.isAddress(a)).map(a=>a.toLowerCase()))];
+  const discovered=includeHistory?(discoveredTokenAddresses||[]):[];
+  return [...new Set([...candidates,...discovered].filter(a=>Web3.utils.isAddress(a)).map(a=>a.toLowerCase()))];
 }
 async function mapLimit(items,limit,worker){const output=new Array(items.length);let cursor=0;await Promise.all(Array.from({length:Math.min(limit,items.length)},async()=>{while(true){const i=cursor++;if(i>=items.length)return;output[i]=await worker(items[i],i)}}));return output}
 async function inspectToken(address){
@@ -127,10 +137,11 @@ async function inspectToken(address){
     reward=settings.reward??settings[2]??"0";
     totalRaised=settings.totalRaised??settings[3]??"0";
   }catch(error){return {...candidate,address,acceptedKnown:false,metadataError:error.message,metaFailures:["payment settings"]}}
-  if(native)return {...candidate,address,decimals:null,symbol:"POL",name:"Native POL sentinel (internal only)",accepted,acceptedKnown,rate,reward,totalRaised,metaFailures:["native decimals are protocol-defined; use the configured chain native precision"],stateFailures,internalOnly:true};
-  if(address.toLowerCase()===CONFIG.nativeSystemToken.toLowerCase())return {...candidate,address,decimals:CONFIG.nativeDecimals,symbol:"POL",name:"Native POL",accepted,acceptedKnown,rate,reward,totalRaised,metaFailures:[],stateFailures,native:true};
+  if(native)return {...candidate,address,decimals:CONFIG.nativeDecimals,symbol:"POL",name:"Native POL",accepted,acceptedKnown,rate,reward,totalRaised,metaFailures:[],stateFailures,native:true,internalOnly:false,metadataError:null};
   try{
-    const code=await readWeb3.eth.getCode(address);if(!code||code==="0x"||code==="0x0")return {...candidate,address,accepted,acceptedKnown,metadataError:"No deployed token contract exists at this address on Polygon Amoy.",metaFailures:["token contract"]};
+    // Do not gate discovery or registration on deployed-code inspection. The GrandSale contract
+    // is the authority for payment-token registration; metadata is read separately
+    // and may be unavailable for an accepted token without erasing its on-chain state.
     const t=tokenContract(address),meta=await Promise.allSettled([getTokenDecimals(address,readWeb3),t.methods.symbol().call(),t.methods.name().call()]);
     const metaFailures=[];let decimals=null,symbol=null,name=null;
     if(meta[0].status==="fulfilled")decimals=meta[0].value;else metaFailures.push("decimals");
@@ -146,11 +157,28 @@ export async function getKnownPaymentAssets(force=false,includeHistory=true){
 export async function getPaymentTokens(force=false){
   if(!force&&tokenRowsCache&&Date.now()-tokenRowsAt<45000)return tokenRowsCache;
   const rows=await getKnownPaymentAssets(force);
-  tokenRowsCache=rows.filter(x=>x.accepted&&!x.metadataError&&!x.internalOnly);tokenRowsAt=Date.now();
+  tokenRowsCache=rows.filter(x=>x.acceptedKnown&&x.accepted&&!x.internalOnly);tokenRowsAt=Date.now();
   return tokenRowsCache;
 }
 export function invalidatePaymentTokenCache(){tokenRowsCache=null;tokenRowsAt=0;discoveredTokenAt=0;discoveredTokenAddresses=null}
-export function fmt(raw,dec=18){try{return Number(toUnits(raw,dec)).toLocaleString(undefined,{maximumSignificantDigits:3})}catch{return "—"}}
+export function fmt(raw,dec=18,maxFractionDigits=6){
+ try{
+  const precision=Number(dec),requestedFraction=Number(maxFractionDigits),value=BigInt(String(raw));
+  if(!Number.isInteger(precision)||precision<0||precision>36||!Number.isInteger(requestedFraction)||requestedFraction<0||requestedFraction>36)throw new Error("Invalid display precision.");
+  const maxFraction=Math.min(requestedFraction,precision);
+  const scale=10n**BigInt(precision),whole=value/scale,remainder=value%scale;
+  let fraction="";
+  if(precision>0&&maxFraction>0){
+   let rounded;
+   if(precision>maxFraction){const divisor=10n**BigInt(precision-maxFraction);rounded=(remainder+divisor/2n)/divisor;if(rounded>=10n**BigInt(maxFraction))return `${new Intl.NumberFormat().format(whole+1n)}`;fraction=rounded.toString().padStart(maxFraction,"0");}
+   else fraction=remainder.toString().padStart(precision,"0");
+   fraction=fraction.replace(/0+$/,"" );
+  }
+  const grouped=new Intl.NumberFormat(undefined,{maximumFractionDigits:0}).format(whole);
+  const decimalSeparator=new Intl.NumberFormat().formatToParts(1.1).find(part=>part.type==="decimal")?.value||".";
+  return fraction?`${grouped}${decimalSeparator}${fraction}`:grouped;
+ }catch{return "—"}
+}
 export function fromUnits(value,decimals){const input=String(value).trim();if(!/^\d+(\.\d*)?$/.test(input))throw new Error("Enter a valid amount.");const [a,b=""]=input.split(".");if(b.length>decimals)throw new Error(`Maximum ${decimals} decimal places.`);return BigInt(a+((b+"0".repeat(decimals)).slice(0,decimals)))}
 export function toUnits(raw,decimals){const n=BigInt(String(raw)),base=10n**BigInt(decimals),whole=n/base,fraction=(n%base).toString().padStart(decimals,"0").replace(/0+$/ ,"");return fraction?`${whole}.${fraction}`:String(whole)}
 export async function inventory(){return saleToken.methods.balanceOf(CONFIG.contract).call()}
