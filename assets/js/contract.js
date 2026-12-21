@@ -83,7 +83,18 @@ function readRemembered(){
   for(const key of ["grandsale.paymentTokens","grandsale.discoveredPaymentTokens"]){
     try{const parsed=JSON.parse(localStorage.getItem(key)||"[]");if(Array.isArray(parsed))values.push(...parsed)}catch{}
   }
-  return [...new Set(values.filter(a=>typeof a==="string"&&Web3.utils.isAddress(a)))];
+  return [...new Set(values.filter(a=>typeof a==="string"&&/^0x[a-fA-F0-9]{40}$/.test(a)))];
+}
+// Synchronous first paint: known candidates are available before any RPC request.
+// They remain unverified until paymentTokens(address) returns isAccepted=true.
+export function getKnownPaymentAssetCandidates(){
+  const candidates=[CONFIG.native,...(CONFIG.candidates||[]).map(x=>x.address),...readRemembered()];
+  const unique=[...new Set(candidates.filter(a=>typeof a==="string"&&/^0x[a-fA-F0-9]{40}$/.test(a)).map(a=>a.toLowerCase()))];
+  return unique.map(address=>{
+    const configured=(CONFIG.candidates||[]).find(x=>String(x.address).toLowerCase()===address)||{};
+    const native=address===CONFIG.native.toLowerCase();
+    return {...configured,address,symbol:native?"POL":(configured.symbol||"Unknown token"),name:native?"Native POL":(configured.name||"Payment token"),decimals:native?CONFIG.nativeDecimals:(Number.isInteger(configured.decimals)?configured.decimals:null),accepted:null,acceptedKnown:false,rate:null,reward:null,totalRaised:null,native,internalOnly:false,metadataError:null,initialCandidate:true};
+  });
 }
 async function discoverTokenAddresses(force=false,includeHistory=true){
   const remembered=readRemembered();
@@ -117,9 +128,10 @@ async function discoverTokenAddresses(force=false,includeHistory=true){
             if(discoveredTokenAddresses===null)discoveredTokenAddresses=[];
           }
           discoveredTokenAt=Date.now();
-        })().finally(()=>{discoveryPromise=null});
+        })().finally(()=>{discoveryPromise=null;window.dispatchEvent(new Event("grand-sale-payment-discovery-complete"))});
       }
-      await discoveryPromise;
+      // Event history can be a large scan. Never hold the known-candidate
+      // payment-token reads behind it; the completed scan triggers a later refresh.
     }
   }
   const discovered=includeHistory?(discoveredTokenAddresses||[]):[];

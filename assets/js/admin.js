@@ -17,10 +17,15 @@ export async function populateAdmin(tokens,knownAssets=tokens){
  const list=document.getElementById("admin-payment-list");list.replaceChildren();
  if(!tokens.length){const empty=document.createElement("div");empty.className="empty-state";empty.textContent="No accepted payment tokens found.";list.append(empty)}
  for(const token of tokens){const row=document.createElement("div"),name=document.createElement("span"),address=document.createElement("code");row.className="admin-item";name.textContent=`${token.symbol||"Unknown token"} · ${token.name||"Metadata unavailable"}`;address.textContent=token.address;address.dataset.copyAddress=token.address;address.title="Double-click or press and hold for 2 seconds to copy";row.append(name,address);list.append(row)}
- const selects={"rate-token":tokens,"reward-token":tokens,"remove-payment-token":tokens};
+ const selects={"rate-token":knownAssets,"reward-token":knownAssets,"remove-payment-token":knownAssets};
  for(const [id,items] of Object.entries(selects)){
   const select=document.getElementById(id),prior=select.value;select.replaceChildren(option("","Select payment token"));
-  for(const token of items)select.append(option(token.address,`${token.symbol} · ${token.name}`));
+  for(const token of items){
+   const confirmed=token.acceptedKnown===true&&token.accepted===true;
+   const rejected=token.acceptedKnown===true&&token.accepted===false;
+   const label=`${token.symbol||"Unknown token"} · ${token.name||token.address}`+(confirmed?" · Accepted":rejected?" · Not accepted":" · Checking contract");
+   const entry=option(token.address,label);entry.disabled=!confirmed;select.append(entry);
+  }
   if(byAddress(items,prior))select.value=prior;
  }
  const [pausedResult,minResult]=await Promise.allSettled([contract.methods.paused().call(),contract.methods.minBuyToReward().call()]);
