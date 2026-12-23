@@ -8,7 +8,7 @@ export async function adminCall(method,...args){
  const currentOwner=await writeContract(wallet.web3).methods.owner().call({from:wallet.account});
  if(currentOwner.toLowerCase()!==wallet.account.toLowerCase()){wallet.isOwner=false;window.dispatchEvent(new Event("grand-sale-owner-invalidated"));throw new Error("This wallet is no longer the sale owner. Owner access has been closed.")}
  wallet.isOwner=true;
- return sendWalletTransaction(writeContract(wallet.web3).methods[method](...args),{from:wallet.account,to:CONFIG.contract,web3:wallet.web3,expectedChainId:wallet.chainId});
+ return sendWalletTransaction(writeContract(wallet.web3).methods[method](...args),{from:wallet.account,web3:wallet.web3,expectedChainId:wallet.chainId,...(method==="withdraw"?{value:0}:{})});
 }
 function option(value,label){const o=document.createElement("option");o.value=value;o.textContent=label;return o}
 function byAddress(items,address){return items.find(x=>x.address.toLowerCase()===String(address||"").toLowerCase())}

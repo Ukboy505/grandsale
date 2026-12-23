@@ -9,8 +9,8 @@ export const CONFIG = Object.freeze({
     "https://polygon-amoy-public.nodies.app"
   ],
   explorer: "https://amoy.polygonscan.com",
-  contract: "0x87e8401519cba4a5324c5d580a4d084aa379cd91",
-  deploymentTx: "0x076713622f5f27a6a2686f7f8f7ab5ecb8019036d445e0a61450dd23a223c477",
+  contract: "0x65ed5aa09d34959214bdbb8b634e486081447e36",
+  deploymentTx: "0xac43ca620dea1eaffe9fb8b2d4696d9d6286c752d2eca4e5f9289b9c0da16826",
   ownerReference: "0x632AAd3786450406a7b18F0B5F3B121cC59Fee87",
   saleTokenReference: "0x9a15aca3b949b057ff7c99df82675a4e3f4b553d",
   native: "0x0000000000000000000000000000000000000000",

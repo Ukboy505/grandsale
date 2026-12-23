@@ -10,6 +10,7 @@ import {populateAdmin,bindAdmin} from "./admin.js";
 import {sendWalletTransaction} from "./transactions.js";
 let tokens=[],knownAssets=[],selected=null,analytics=null,refreshTimer=null,ownerCheckSeq=0,readReady=false,refreshing=false,refreshQueued=false,salePaused=true,saleInventoryRaw=0n,minRewardRaw=0n,balanceRefreshSeq=0,lastAdminRefresh=0,walletEventVersion=0,chartLoadPromise=null,web3LoadPromise=null,estimateSeq=0;
 const balances=new Map(),tokenReadFailures=new Map(),readFailureCounts=new Map();
+let balanceAccount=null;
 const trackedTokenAddresses=()=>[saleTokenAddress,...knownAssets.map(x=>x.address)].filter(a=>a&&a.toLowerCase()!==CONFIG.native.toLowerCase());
 let lastHandledEventKey="",lastEventPoll=0,liveLogSubscriptions=[];
 const $=id=>document.getElementById(id);
@@ -134,7 +135,7 @@ async function refreshSaleWalletBalance(){
  if(!wallet.account||wallet.chainId!==CONFIG.chainId){if(!wallet.account||!$("sale-wallet-balance").dataset.verified)$("sale-wallet-balance").textContent="Connect on Polygon Amoy";return}
  const account=wallet.account.toLowerCase();
  if($("sale-wallet-balance").dataset.account!==account){$("sale-wallet-balance").textContent="—";$("sale-wallet-balance").dataset.verified=""}
- try{const raw=await saleToken.methods.balanceOf(account).call();if(wallet.account?.toLowerCase()!==account||wallet.chainId!==CONFIG.chainId)return;$("sale-wallet-balance").textContent=`${fmt(toUnits(raw,saleDecimals))} ${saleSymbol}`;$("sale-wallet-balance").dataset.verified="true";$("sale-wallet-balance").dataset.account=account}
+ try{const raw=await tokenContract(saleTokenAddress,wallet.web3).methods.balanceOf(account).call();if(wallet.account?.toLowerCase()!==account||wallet.chainId!==CONFIG.chainId)return;$("sale-wallet-balance").textContent=`${fmt(toUnits(raw,saleDecimals))} ${saleSymbol}`;$("sale-wallet-balance").dataset.verified="true";$("sale-wallet-balance").dataset.account=account}
  catch(error){if($("sale-wallet-balance").dataset.account!==account)$("sale-wallet-balance").textContent="Balance unavailable";console.warn("Sale-token balance refresh failed; retaining the last verified value.",error?.message||error)}
 }
 async function addSaleTokenToWallet(){if(!wallet.account||!window.ethereum)throw new Error("Connect your wallet first.");const symbol=saleSymbol,decimals=saleDecimals;await window.ethereum.request({method:"wallet_watchAsset",params:{type:"ERC20",options:{address:saleTokenAddress,symbol,decimals}}});toast(`${symbol} token added to wallet.`)}
@@ -145,7 +146,7 @@ async function sendSaleTokens(){
   const account=wallet.account,to=$("send-recipient").value.trim(),amount=$("send-amount").value;
   if(!Web3.utils.isAddress(to)||to.toLowerCase()==="0x0000000000000000000000000000000000000000")throw new Error("Enter a valid recipient wallet address.");
   const raw=fromUnits(amount,saleDecimals);if(raw<=0n)throw new Error("Enter an amount greater than zero.");
-  const bal=BigInt(await saleToken.methods.balanceOf(wallet.account).call());if(raw>bal)throw new Error("Insufficient sale-token balance.");
+  const bal=BigInt(await tokenContract(saleTokenAddress,wallet.web3).methods.balanceOf(wallet.account).call());if(raw>bal)throw new Error("Insufficient sale-token balance.");
   const feeLabel="Your wallet will estimate and display the network fee before you sign.";
   const accepted=await previewModal({title:"Review token transfer",message:"Verify the recipient and amount. Blockchain transfers are generally irreversible.",details:[["Token",saleSymbol],["Amount",`${fmt(amount)} ${saleSymbol}`],["Recipient",to],["Network fee",feeLabel],["Network",`${CONFIG.chainName} · ${CONFIG.chainId}`]],confirmLabel:"Continue to wallet"});if(!accepted)return;
   const txToken=tokenContract(saleTokenAddress,wallet.web3),receipt=await sendWalletTransaction(txToken.methods.transfer(to,raw.toString()),{from:wallet.account,to:saleTokenAddress,web3:wallet.web3,expectedChainId:wallet.chainId});
@@ -192,7 +193,15 @@ async function refreshPaymentTokens(force=false,includeHistory=false){
  for(const prior of knownAssets){const key=prior.address.toLowerCase(),fresh=freshByAddress.get(key);if(!fresh){const failures=(tokenReadFailures.get(key)||0)+1;tokenReadFailures.set(key,failures);merged.set(key,{...prior,fetchFailures:failures});continue}
   const failed=!!fresh.metadataError||!!fresh.stateFailures?.length;const next={...prior,...fresh,fetchFailures:failed?(tokenReadFailures.get(key)||0)+1:0};
   for(const field of ["decimals","symbol","name","rate","reward","totalRaised"])if(fresh[field]===null||fresh[field]===undefined||fresh[field]==="")next[field]=prior[field];
-  if(!fresh.acceptedKnown)next.accepted=prior.accepted;else next.accepted=fresh.accepted;
+  if(!fresh.acceptedKnown){
+   // A failed mapping read is not evidence that a previously confirmed token was removed.
+   // Preserve both the last known value and its verification state until a successful read.
+   next.accepted=prior.accepted;
+   next.acceptedKnown=prior.acceptedKnown===true;
+  }else{
+   next.accepted=fresh.accepted;
+   next.acceptedKnown=true;
+  }
   tokenReadFailures.set(key,next.fetchFailures);merged.set(key,next);
  }
  for(const [key,fresh] of freshByAddress){if(merged.has(key))continue;const failures=(fresh.metadataError||fresh.stateFailures?.length)?1:0;merged.set(key,{...fresh,fetchFailures:failures});tokenReadFailures.set(key,failures)}
@@ -213,12 +222,22 @@ function selectedToken(){const address=$("payment-token").value;return tokens.fi
 function balanceEntry(token){return balances.get(token.address.toLowerCase())||null}
 function maxSpendableRaw(token){const entry=balanceEntry(token);if(!entry||entry.raw===null)return 0n;const raw=entry.raw;if(isNativePaymentAddress(token.address)){const reserve=10n**16n;return raw>reserve?raw-reserve:0n}return raw}
 function balanceTokens(){
- const assets=[...knownAssets.filter(t=>t.address.toLowerCase()!==String(saleTokenAddress||"").toLowerCase()&&!t.internalOnly&&t.address.toLowerCase()!==CONFIG.native.toLowerCase()),...tokens,{address:saleTokenAddress,symbol:saleSymbol,name:"Sale token",decimals:saleDecimals,accepted:null,isSaleToken:true}];
- const ordered=assets.filter(t=>Number.isInteger(t.decimals)&&t.decimals>=0&&t.decimals<=36).sort((a,b)=>Number(b.address.toLowerCase()===CONFIG.native.toLowerCase())-Number(a.address.toLowerCase()===CONFIG.native.toLowerCase()));const addresses=new Set(),unique=[];for(const token of ordered){const address=token.address.toLowerCase();if(addresses.has(address))continue;addresses.add(address);unique.push(token)}return unique;
+ // Native POL is a wallet asset whether or not the owner has registered the zero
+ // address as an accepted sale payment method. Keep it in balance tracking always.
+ const native=knownAssets.find(t=>t.address.toLowerCase()===CONFIG.native.toLowerCase())||{address:CONFIG.native,symbol:"POL",name:"Native POL",decimals:CONFIG.nativeDecimals,native:true,accepted:null};
+ const assets=[native,...knownAssets.filter(t=>t.address.toLowerCase()!==String(saleTokenAddress||"").toLowerCase()&&!t.internalOnly&&t.address.toLowerCase()!==CONFIG.native.toLowerCase()),...tokens,{address:saleTokenAddress,symbol:saleSymbol,name:"Sale token",decimals:saleDecimals,accepted:null,isSaleToken:true}];
+ // Keep recognized candidates visible even when token metadata is temporarily
+ // unavailable. balanceOf can still succeed; rendering will show metadata status
+ // instead of silently dropping the asset.
+ const ordered=assets.filter(t=>t.address&&(!t.isSaleToken||Number.isInteger(t.decimals))).sort((a,b)=>Number(b.address.toLowerCase()===CONFIG.native.toLowerCase())-Number(a.address.toLowerCase()===CONFIG.native.toLowerCase()));const addresses=new Set(),unique=[];for(const token of ordered){const address=token.address.toLowerCase();if(addresses.has(address))continue;addresses.add(address);unique.push(token)}return unique;
 }
 async function refreshAllPaymentBalances(){
  if(!wallet.account||wallet.chainId!==CONFIG.chainId)return;
- const account=wallet.account.toLowerCase(),seq=++balanceRefreshSeq,assets=balanceTokens();
+ const account=wallet.account.toLowerCase();
+ // Balances are account-specific. Never retain one account's last verified value
+ // as a fallback when another account's RPC read fails.
+ if(balanceAccount!==account){balances.clear();balanceAccount=account}
+ const seq=++balanceRefreshSeq,assets=balanceTokens();
  const results=await settledInBatches(assets,4,async t=>({raw:BigInt(await paymentBalance(t))}));
  if(seq!==balanceRefreshSeq||wallet.account?.toLowerCase()!==account||wallet.chainId!==CONFIG.chainId)return;
  let changed=false;
@@ -244,15 +263,22 @@ function renderPaymentBalanceList(){
  ["Asset","Wallet balance","Sale status"].forEach(label=>{const th=document.createElement("th");th.textContent=label;headRow.append(th)});head.append(headRow);table.append(head);
  const body=document.createElement("tbody"),showZero=$("show-zero-balances")?.checked===true;let visible=0;
  balanceTokens().forEach(token=>{const entry=balanceEntry(token);if(entry?.raw===0n&&!showZero)return;const tr=document.createElement("tr"),asset=document.createElement("td"),amount=document.createElement("td"),status=document.createElement("td"),symbol=document.createElement("b"),name=document.createElement("small"),pill=document.createElement("span");
- symbol.textContent=token.symbol;name.textContent=token.name;asset.append(symbol,name);if((entry?.failures||0)>=3||(token.fetchFailures||0)>=3){const indicator=document.createElement("i");indicator.className="fetch-warning-dot";indicator.title="Recent refresh attempts have not completed successfully.";asset.append(indicator)}
- amount.textContent=!entry||entry.raw===null?"Unavailable":fmt(toUnits(entry.raw,token.decimals),3);
+ symbol.textContent=token.symbol||"Unknown token";name.textContent=token.name||token.address;asset.append(symbol,name);if((entry?.failures||0)>=3||(token.fetchFailures||0)>=3){const indicator=document.createElement("i");indicator.className="fetch-warning-dot";indicator.title="Recent refresh attempts have not completed successfully.";asset.append(indicator)}
+ amount.textContent=!entry||entry.raw===null?"Unavailable":Number.isInteger(token.decimals)&&token.decimals>=0&&token.decimals<=36?fmt(toUnits(entry.raw,token.decimals),3):"Metadata unavailable";
  pill.className=token.accepted===false?"asset-status inactive":"asset-status";pill.textContent=token.isSaleToken?"Sale token":token.accepted===true?"Accepted":token.accepted===false?"Not accepted":"—";status.append(pill);
  if(entry?.error)tr.title=entry.error;tr.append(asset,amount,status);body.append(tr);visible++});
  if(!visible){const tr=document.createElement("tr"),td=document.createElement("td");td.colSpan=3;td.className="balance-empty";td.textContent="No non-zero balances found. Enable ‘Show zero balances’ to display every recognized asset.";tr.append(td);body.append(tr)}
  table.append(body);host.append(table);
 }
 async function updatePaymentState(refreshBalance=true){
- selected=selectedToken();if(!selected)return;
+ selected=selectedToken();
+ if(!selected){
+  // Wallet balances remain useful even when no payment method is currently
+  // accepted/configured. Refresh native POL and every recognized token candidate.
+  if(wallet.account&&wallet.chainId===CONFIG.chainId)await refreshAllPaymentBalances();
+  renderPaymentBalanceList();
+  return;
+ }
  $("pay-symbol").textContent=selected.symbol;$("receive-symbol").textContent=saleSymbol;
  const balanceButton=$("payment-balance"),maxButton=$("max-button"),slider=$("amount-slider");
  const supported=!!wallet.account&&wallet.chainId===CONFIG.chainId;
@@ -357,7 +383,7 @@ async function onWalletReady(){
 }
 async function walletChanged(){
  stopOptionalLiveEventSubscription();
- walletEventVersion++;ownerCheckSeq++;balanceRefreshSeq++;balances.clear();networkUI();
+ walletEventVersion++;ownerCheckSeq++;balanceRefreshSeq++;balances.clear();balanceAccount=wallet.account?.toLowerCase()||null;networkUI();
  if(!wallet.account){resetWallet();setOwnerNav();$("wallet-prompt").classList.remove("hidden");$("purchase-form").classList.add("hidden");$("payment-balance").textContent="Connect wallet";$("sale-wallet-balance").textContent="Connect wallet";$("sale-wallet-balance").dataset.account="";$("sale-wallet-balance").dataset.verified="";renderPaymentBalanceList();renderUserActivity();clearNotice();return}
  if(!readReady){networkUI();return}
  await onWalletReady();
