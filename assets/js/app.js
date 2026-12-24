@@ -7,7 +7,7 @@ import {syncOnChainActivity} from "./event-tracker.js";
 import {renderSalesChart} from "./charts.js";
 import {renderActivity,short,collapseTransactionEvents} from "./activity.js";
 import {populateAdmin,bindAdmin} from "./admin.js";
-import {sendWalletTransaction} from "./transactions.js";
+import {sendWalletTransaction,isWalletTransactionPending} from "./transactions.js";
 let tokens=[],knownAssets=[],selected=null,analytics=null,refreshTimer=null,ownerCheckSeq=0,readReady=false,refreshing=false,refreshQueued=false,salePaused=true,saleInventoryRaw=0n,minRewardRaw=0n,balanceRefreshSeq=0,lastAdminRefresh=0,walletEventVersion=0,chartLoadPromise=null,web3LoadPromise=null,estimateSeq=0;
 const balances=new Map(),tokenReadFailures=new Map(),readFailureCounts=new Map();
 let balanceAccount=null;
@@ -460,6 +460,7 @@ async function refreshAdmin(){
  catch(e){console.warn("Admin activity could not be loaded.",e)}
 }
 async function buy(){
+ if(isWalletTransactionPending()){toast("A wallet transaction is already pending. Confirm or reject it in your wallet before retrying.",true);return}
  try{
   if(!wallet.account||wallet.chainId!==CONFIG.chainId)throw new Error("Connect your wallet to Polygon Amoy first.");
   const token=selected,account=wallet.account;if(!token)throw new Error("Choose a payment method first.");
@@ -483,7 +484,9 @@ async function buy(){
  }catch(e){await showTxFailure("Purchase not completed",e);toast(readableError(e)||"Purchase failed.",true)}finally{await updateEstimate(false);await updateAllowanceUI()}
 }
 async function approveCurrent(){
- const button=$("approve-button");try{
+ const button=$("approve-button");
+ if(isWalletTransactionPending()){toast("An approval or other wallet transaction is already pending. Confirm or reject it before retrying.",true);return}
+ try{
   const token=selected,account=wallet.account,amount=$("approval-amount").value.trim();
   if(!token)throw new Error("Choose an ERC-20 payment token first.");
   if(isNativePaymentAddress(token.address))throw new Error("Native POL does not use ERC-20 approval. No approval transaction is needed.");

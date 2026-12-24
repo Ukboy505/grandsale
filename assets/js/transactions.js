@@ -4,6 +4,9 @@
  */
 import { CONFIG } from "./config.js";
 
+let transactionPending = false;
+export function isWalletTransactionPending(){ return transactionPending; }
+
 export async function estimateWalletTransaction(method, options = {}) {
   const { web3, expectedChainId = CONFIG.chainId, from } = options;
   if (!from) throw new Error("The connected wallet address is unavailable.");
@@ -20,14 +23,16 @@ export async function sendWalletTransaction(method, options = {}) {
   if (!web3) throw new Error("The connected wallet transaction provider is unavailable.");
   if (Number(expectedChainId) !== CONFIG.chainId) throw new Error(`Wallet network state is not ${CONFIG.chainName}.`);
   if (!method || typeof method.send !== "function") throw new Error("The contract transaction method is unavailable.");
+  if (transactionPending) throw new Error("A wallet transaction is already awaiting a response. Complete or reject it in your wallet before retrying.");
 
-  // The standalone obtains gasPrice from its connected Web3 provider and then
-  // invokes the contract method's native .send() API. Preserve that behaviour.
-  const gasPrice = await web3.eth.getGasPrice();
-  const txOptions = { from, gasPrice };
-  if (value !== undefined && value !== null) txOptions.value = value;
-
+  // Acquire the lock before any asynchronous RPC call. This prevents double-clicks
+  // during fee retrieval as well as duplicate wallet prompts.
+  transactionPending = true;
+  window.dispatchEvent(new CustomEvent("grand-sale-wallet-transaction", {detail:{pending:true}}));
   try {
+    const gasPrice = await web3.eth.getGasPrice();
+    const txOptions = { from, gasPrice };
+    if (value !== undefined && value !== null) txOptions.value = value;
     const receipt = await method.send(txOptions);
     if (!receipt?.transactionHash) throw new Error("The wallet did not return a transaction receipt.");
     if (receipt.status === false || receipt.status === "0x0" || receipt.status === 0) {
@@ -46,5 +51,8 @@ export async function sendWalletTransaction(method, options = {}) {
       throw rejected;
     }
     throw error;
+  } finally {
+    transactionPending = false;
+    window.dispatchEvent(new CustomEvent("grand-sale-wallet-transaction", {detail:{pending:false}}));
   }
 }
